@@ -114,10 +114,10 @@ inkmark live                    # print the master switch (add a path for one do
 
 The switch only says a comment *may* wake an agent; the status says whether one is listening.
 **Live** with a green dot means a waiter holds the document, and the panel names the agent and
-session a comment would wake. **No agent** with a hollow dot means the switch is on but no waiter
-holds the document right now. Comments written meanwhile are kept and delivered to the next
-waiter. Claude Code, Codex and OpenCode start waiting when their turn ends, so it is normal right
-after opening a file or while the agent is answering; anything else (a script) has to run
+session a comment would wake. **Live · queued** with a hollow dot means the switch is on but no
+waiter holds the document right now. Comments written meanwhile are kept and delivered to the
+next waiter. Claude Code, Codex and OpenCode start waiting when their turn ends, so it is normal
+right after opening a file or while the agent is answering; anything else (a script) has to run
 `inkmark wait` itself. `inkmark wait --agent <name> --session <id>` records those labels; the hook
 and the OpenCode plugin pass both.
 

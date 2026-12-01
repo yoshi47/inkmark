@@ -75,7 +75,7 @@ type LiveDisplay = 'watching' | 'idle' | 'off' | 'disabled';
 /** Short enough for the header: the panel and the title carry the sentence. */
 const LIVE_LABEL: Record<LiveDisplay, string> = {
   watching: 'Live',
-  idle: 'No agent',
+  idle: 'Live · queued',
   off: 'Live off',
   disabled: 'Live off',
 };
@@ -93,7 +93,7 @@ function describeLive(armed: boolean, enabled: boolean, watcher: LiveWatcher | n
   if (watcher !== null) return describeWatcher(watcher);
   // Not "nobody is listening": the agent may be mid-turn on the last comment, and what is written
   // now is kept in the file and reported to the next waiter.
-  return 'On, but no agent is waiting right now. Comments are kept and delivered when an agent next waits: Claude Code and Codex do at the end of their turn; other agents need `inkmark wait`.';
+  return 'On, but no agent is waiting right now. Comments are kept and delivered when an agent next waits: Claude Code, Codex and OpenCode do at the end of their turn; other agents need `inkmark wait`.';
 }
 
 const WIDTHS: { key: ContentWidth; label: string; value: string }[] = [
