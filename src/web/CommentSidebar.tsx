@@ -369,24 +369,38 @@ export function CommentSidebar({
                 }}
               />
             ) : (
-              <ScrollLabel
-                className="comment"
-                onSelect={() => {
-                  onSelect(id);
-                }}
-              >
-                {highlighted !== null ? (
-                  <>🖍 {highlighted}</>
-                ) : meta === null ? (
-                  // A note an agent wrote inline names no author, and a bare
-                  // ": text" reads as one whose name went missing.
-                  noteText(id)
-                ) : (
-                  <>
-                    <b className="thread-author">{meta.by}</b>: {noteText(id)}
-                  </>
+              <div className="comment-line">
+                <ScrollLabel
+                  className="comment"
+                  onSelect={() => {
+                    onSelect(id);
+                  }}
+                >
+                  {highlighted !== null ? (
+                    <>🖍 {highlighted}</>
+                  ) : meta === null ? (
+                    // A note an agent wrote inline names no author, and a bare
+                    // ": text" reads as one whose name went missing.
+                    noteText(id)
+                  ) : (
+                    <>
+                      <b className="thread-author">{meta.by}</b>: {noteText(id)}
+                    </>
+                  )}
+                </ScrollLabel>
+                {noteFor(doc, id) !== null && (
+                  <button
+                    className="icon-button"
+                    aria-label="Edit comment"
+                    title="Edit comment"
+                    onClick={() => {
+                      setEditingId(id);
+                    }}
+                  >
+                    <PencilIcon />
+                  </button>
                 )}
-              </ScrollLabel>
+              </div>
             )}
             {when !== null && meta !== null && (
               <Stamp className={timeClass(id)} at={meta.at} when={when} />
@@ -493,18 +507,6 @@ export function CommentSidebar({
                   }}
                 >
                   <ReplyIcon />
-                </button>
-              )}
-              {noteFor(doc, id) !== null && editingId !== id && (
-                <button
-                  className="icon-button"
-                  aria-label="Edit comment"
-                  title="Edit comment"
-                  onClick={() => {
-                    setEditingId(id);
-                  }}
-                >
-                  <PencilIcon />
                 </button>
               )}
               {meta !== null && meta.resolved !== true && (
@@ -699,12 +701,12 @@ function ScrollLabel({
   );
 }
 
-// A thread's four controls are icon-only, so each glyph carries the meaning the words used to
-// (the name is on the button). Reply joined them so the row is four equal squares narrow enough
-// to share a line with the card's timestamp. Stroked rather than filled, to sit with the send
-// arrow the field already draws, and drawn to a common optical size: a box of equal sides for the
-// pencil and the bin, and the wider, shorter span a check or an arrow wants, so no one of them
-// crowds its neighbours.
+// A thread's controls are icon-only, so each glyph carries the meaning the words used to
+// (the name is on the button): Reply, Resolve and Remove in a row of equal squares narrow enough
+// to share a line with the card's timestamp, and the inline Edit beside each note and reply.
+// Stroked rather than filled, to sit with the send arrow the field already draws, and drawn to a
+// common optical size: a box of equal sides for the pencil and the bin, and the wider, shorter
+// span a check or an arrow wants, so no one of them crowds its neighbours.
 function PencilIcon(): JSX.Element {
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">

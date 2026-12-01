@@ -2253,6 +2253,14 @@ test('a refused save keeps the text in the editor', async () => {
   ).toBeInTheDocument();
 });
 
+test("a comment's Edit sits beside its words, not in the row at the card's foot", async () => {
+  const thread = await renderThread();
+  const edit = editButton(thread, 'thread');
+
+  expect(edit.closest('.comment-line')).not.toBeNull();
+  expect(edit.closest('.thread-actions')).toBeNull();
+});
+
 test('a note-free highlight offers nothing to edit', async () => {
   h.state.content = 'Some {==target==}{#c1} here.\n';
   const { container } = render(<App />);
