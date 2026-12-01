@@ -108,7 +108,10 @@ interface SidebarProps {
   onRemove: (id: string) => void;
   onRemoveComment: (id: string) => void;
   onSelect: (id: string) => void;
-  onSuggestion: (id: string, action: 'accept' | 'reject') => void;
+  /** `expectedInner` is the change as this row drew it; see findSuggestion in rfm/suggest.ts. */
+  onSuggestion: (id: string, action: 'accept' | 'reject', expectedInner: string) => void;
+  /** Resolves to whether the document was written; a refused save keeps the reason typed. */
+  onRejectWithComment: (id: string, reason: string, expectedInner: string) => Promise<boolean>;
 }
 
 export function CommentSidebar({
@@ -123,6 +126,7 @@ export function CommentSidebar({
   onRemoveComment,
   onSelect,
   onSuggestion,
+  onRejectWithComment,
 }: SidebarProps): JSX.Element {
   // Not a plain Filter: the press carries the selectSeq it was made at, so only
   // a mark click newer than the press may widen the filter. Unstamped, the
@@ -135,6 +139,8 @@ export function CommentSidebar({
   // a column of one-line notes into a column of empty boxes, and pushes the thread list itself
   // off the first screenful.
   const [replyingId, setReplyingId] = useState<string | null>(null);
+  // The suggestion whose reject-with-comment field is open.
+  const [rejectingId, setRejectingId] = useState<string | null>(null);
   const asideRef = useRef<HTMLElement | null>(null);
   const doc = parse(source);
   const comments = doc.endmatter.comments;
@@ -543,18 +549,43 @@ export function CommentSidebar({
       })}
       {shownSuggestionIds.map((id) => {
         const span: Span | undefined = doc.spans.find((s) => s.id === id);
-        let label: string;
+        // Drawn the way the body draws the change — struck red for what goes, green for what
+        // comes — so the row reads at a glance instead of asking the reader to parse `old → new`.
+        // The arrow stays for a screen reader and for copying, which colour does not survive.
+        let label: ReactNode;
         if (span === undefined) {
           label = id;
         } else if (span.kind === 'substitution') {
-          label = `${span.oldText ?? ''} → ${span.newText ?? ''}`;
+          label = (
+            <>
+              <del className="sg-old">{span.oldText ?? ''}</del>
+              <span className="sg-arrow"> → </span>
+              <ins className="sg-new">{span.newText ?? ''}</ins>
+            </>
+          );
         } else if (span.kind === 'insertion') {
-          label = `+ ${span.inner}`;
+          label = (
+            <>
+              <span className="sg-sign">+ </span>
+              <ins className="sg-new">{span.inner}</ins>
+            </>
+          );
         } else if (span.kind === 'deletion') {
-          label = `- ${span.inner}`;
+          label = (
+            <>
+              <span className="sg-sign">- </span>
+              <del className="sg-old">{span.inner}</del>
+            </>
+          );
         } else {
           label = id;
         }
+        const meta = doc.endmatter.suggestions[id];
+        const when = meta === undefined ? null : stamp(meta.at);
+        // With no span there is nothing the transforms could match against, so the buttons can
+        // only raise "nothing changed". They stay anyway for a mark the tokenizer cannot see (one
+        // inside a fence): dropping the row would put the entry out of reach, see suggestionIds.
+        const inner = span?.inner ?? '';
         return (
           <div
             className={id === selectedId ? 'suggestion selected' : 'suggestion'}
@@ -569,20 +600,63 @@ export function CommentSidebar({
             >
               {label}
             </ScrollLabel>
-            <button
-              onClick={() => {
-                onSuggestion(id, 'accept');
-              }}
-            >
-              Accept
-            </button>
-            <button
-              onClick={() => {
-                onSuggestion(id, 'reject');
-              }}
-            >
-              Reject
-            </button>
+            {meta !== undefined && when !== null && (
+              <div className="suggestion-meta">
+                <b className="thread-author">{meta.by}</b>{' '}
+                <Stamp className="thread-time" at={meta.at} when={when} />
+              </div>
+            )}
+            {rejectingId === id && (
+              <CommentEditor
+                focusOnMount
+                label="Why reject this suggestion"
+                submitLabel="Reject with comment"
+                placeholder="Why not? (sent with the rejection)"
+                multiline={false}
+                onCancel={() => {
+                  setRejectingId(null);
+                }}
+                onSubmit={async (reason) => {
+                  const saved = await onRejectWithComment(id, reason, inner);
+                  if (saved) setRejectingId(null);
+                  return saved;
+                }}
+              />
+            )}
+            <div className="suggestion-actions">
+              <button
+                className="icon-button suggestion-accept"
+                aria-label="Accept"
+                title="Accept"
+                onClick={() => {
+                  onSuggestion(id, 'accept', inner);
+                }}
+              >
+                <CheckIcon />
+              </button>
+              <button
+                className="icon-button suggestion-reject"
+                aria-label="Reject"
+                title="Reject"
+                onClick={() => {
+                  onSuggestion(id, 'reject', inner);
+                }}
+              >
+                <CrossIcon />
+              </button>
+              {rejectingId !== id && (
+                <button
+                  className="icon-button"
+                  aria-label="Reject with comment"
+                  title="Reject with comment"
+                  onClick={() => {
+                    setRejectingId(id);
+                  }}
+                >
+                  <ReplyIcon />
+                </button>
+              )}
+            </div>
           </div>
         );
       })}
@@ -667,6 +741,22 @@ function CheckIcon(): JSX.Element {
     <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
       <path
         d="M2.6 8.5 6.2 12.1 13.4 4.7"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+// Reject's mark: the same stroke and span as the check beside it, so the pair reads as yes / no.
+function CrossIcon(): JSX.Element {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path
+        d="M4 4 12 12M12 4 4 12"
         fill="none"
         stroke="currentColor"
         strokeWidth="1.5"

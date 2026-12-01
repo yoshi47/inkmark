@@ -4,7 +4,7 @@ import { isFencedBlock } from './fence.js';
 import { nextId, noteFor, noteFreeHighlight, noteSpan, parse, threadIds } from './parse.js';
 import { tokenize } from './tokenize.js';
 
-const CLOSERS = ['<<}', '==}', '++}', '--}', '~~}'];
+export const CLOSERS = ['<<}', '==}', '++}', '--}', '~~}'];
 
 /**
  * The text a mark leaves behind, giving back the newlines a block wrap needed.
@@ -22,7 +22,7 @@ function unwrapped(body: string, start: number, end: number, inner: string): str
   return isFencedBlock(mid, 0, mid.length) ? mid : inner;
 }
 
-function assertSafe(text: string, label: string): void {
+export function assertSafe(text: string, label: string): void {
   for (const c of CLOSERS) {
     if (text.includes(c)) throw new Error(`${label} may not contain "${c}"`);
   }

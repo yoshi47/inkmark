@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { link, mkdir, open, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { anchorText, parse, type ParsedDoc } from '../rfm/index.js';
+import { anchorText, noteFor, parse, type ParsedDoc } from '../rfm/index.js';
 import { readConfig, updateConfig } from '../server/config.js';
 import { FileStore } from '../server/fileStore.js';
 import {
@@ -355,9 +355,9 @@ export function anchorFor(doc: ParsedDoc, id: string): string | null {
 
 /**
  * The entries worth waking for: not already reported, and written by the author being
- * watched (the viewer's `by: user`). Everything — roots, replies, notes on a highlight —
- * comes from the endmatter, which is the truth about who wrote what; the body only supplies
- * the anchor.
+ * watched (the viewer's `by: user`). Which entries count comes from the endmatter, the truth
+ * about who wrote what. The note is read wherever it sits (`noteFor`), not from `meta.body`
+ * alone: a comment made in the viewer keeps its words in the body's `{>> <<}`.
  */
 export function newComments(
   doc: ParsedDoc,
@@ -373,7 +373,7 @@ export function newComments(
       by: meta.by,
       at: meta.at,
       re: meta.re ?? null,
-      body: meta.body ?? null,
+      body: noteFor(doc, id),
       anchor: anchorFor(doc, id),
     });
   }

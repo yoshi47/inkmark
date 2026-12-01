@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { nextId, noteFor, noteFreeHighlight, parse, rebuild, threadIds } from './index.js';
+import {
+  nextId,
+  noteFor,
+  noteFreeHighlight,
+  parse,
+  rebuild,
+  rejectSuggestionWithComment,
+  threadIds,
+} from './index.js';
 
 // The fixtures below are the shapes skills/inkmark/SKILL.md tells an agent to hand-write,
 // and the hazards it tells one to avoid. The rest of this suite tests the parser on its own
@@ -114,6 +122,15 @@ describe('the shapes SKILL.md tells an agent to write', () => {
     expect(doc.spans[2]?.oldText).toBe('old wording');
     expect(doc.spans[2]?.newText).toBe('new wording');
     expect(Object.keys(doc.endmatter.suggestions)).toEqual(['s1', 's2', 's3']);
+  });
+
+  it('shows a reasoned rejection exactly as the viewer writes it', () => {
+    const md = `Say {~~old wording~>new wording~~}{#s3} here.\n\n---\nsuggestions:\n  s3:\n    by: AI\n    at: t\n---\n`;
+    const out = rejectSuggestionWithComment(md, 's3', 'keep the term the spec uses', 'user', 't');
+    // The example in SKILL.md §7, with the id this document allocates.
+    expect(out.md).toContain(
+      'Say {==old wording==}{>>Rejected "old wording → new wording": keep the term the spec uses<<}{#c1} here.',
+    );
   });
 
   it('marks a fenced block from the outside', () => {

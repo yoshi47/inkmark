@@ -3320,3 +3320,222 @@ test('a held modifier is the browser\u2019s, not the tour\u2019s', async () => {
 
   expect(selectedThread(container)).toBeNull();
 });
+
+// Deciding a suggestion from the body: its mark offers Accept / Reject where the reader is
+// looking, instead of only in the sidebar row.
+const SUGGESTED = [
+  'Say {~~old~>new~~}{#s1} and {==this==}{>>a note<<}{#c1} now.',
+  '',
+  '---',
+  'comments:',
+  '  c1:',
+  '    by: AI',
+  '    at: 2026-07-23T00:00:00.000Z',
+  'suggestions:',
+  '  s1:',
+  '    by: AI',
+  '    at: 2026-07-23T00:00:00.000Z',
+  '',
+].join('\n');
+
+async function renderSuggested(content = SUGGESTED): Promise<HTMLElement> {
+  h.state.content = content;
+  const { container } = render(<App />);
+  await waitForSettled(() => markById(container, 's1'));
+  return container;
+}
+
+function bubble(container: HTMLElement): HTMLElement | null {
+  return container.querySelector<HTMLElement>('.suggestion-popover');
+}
+
+async function openBubble(container: HTMLElement): Promise<HTMLElement> {
+  fireEvent.click(markById(container, 's1'));
+  return waitForSettled(() => {
+    const el = bubble(container);
+    if (el === null) throw new Error('no bubble yet');
+    return el;
+  });
+}
+
+test('a suggestion mark offers Accept in the body, and it writes the change', async () => {
+  const container = await renderSuggested();
+  const el = await openBubble(container);
+
+  fireEvent.click(within(el).getByRole('button', { name: /Accept/ }));
+  const written = await lastPut();
+
+  expect(written).toContain('Say new and');
+  expect(written).not.toContain('s1');
+});
+
+test('Reject in the body restores the old text', async () => {
+  const container = await renderSuggested();
+  const el = await openBubble(container);
+
+  fireEvent.click(within(el).getByRole('button', { name: /^✕ Reject$/ }));
+  const written = await lastPut();
+
+  expect(written).toContain('Say old and');
+});
+
+test('a comment mark offers no Accept or Reject', async () => {
+  const container = await renderSuggested();
+  fireEvent.click(markById(container, 'c1'));
+  await flushEffects();
+  await flushEffects();
+
+  expect(bubble(container)).toBeNull();
+});
+
+test('rejecting with a comment leaves the reason on the restored text and selects it', async () => {
+  const container = await renderSuggested();
+  const el = await openBubble(container);
+
+  fireEvent.click(within(el).getByRole('button', { name: /Reject with comment/ }));
+  const box = await waitForSettled(() => {
+    const t = bubble(container)?.querySelector('textarea');
+    if (t == null) throw new Error('no editor yet');
+    return t;
+  });
+  fireEvent.change(box, { target: { value: 'keep the old word' } });
+  fireEvent.keyDown(box, { key: 'Enter' });
+  const written = await lastPut();
+
+  expect(written).toContain('Say {==old==}{>>Rejected "old → new": keep the old word<<}{#c2} and');
+  await waitForSettled(() => {
+    if (selectedThread(container) !== 'c2') throw new Error('new comment not selected');
+  });
+});
+
+test('Escape in the reason field goes back to the buttons, not away', async () => {
+  const container = await renderSuggested();
+  const el = await openBubble(container);
+  fireEvent.click(within(el).getByRole('button', { name: /Reject with comment/ }));
+  const box = await waitForSettled(() => {
+    const t = bubble(container)?.querySelector('textarea');
+    if (t == null) throw new Error('no editor yet');
+    return t;
+  });
+
+  fireEvent.keyDown(box, { key: 'Escape' });
+  await flushEffects();
+
+  const back = bubble(container);
+  expect(back).not.toBeNull();
+  expect(back?.querySelector('textarea')).toBeNull();
+});
+
+test('the bubble survives a scroll, and goes on Escape', async () => {
+  const container = await renderSuggested();
+  await openBubble(container);
+
+  // j/k and a mark click both scroll as the bubble opens; that must not take it down.
+  fireEvent.scroll(document);
+  await flushEffects();
+  expect(bubble(container)).not.toBeNull();
+
+  fireEvent.keyDown(document.body, { key: 'Escape' });
+  await flushEffects();
+  expect(bubble(container)).toBeNull();
+});
+
+test('a press outside the bubble and its mark closes it', async () => {
+  const container = await renderSuggested();
+  await openBubble(container);
+
+  fireEvent.pointerDown(container.querySelector('h1, p') ?? document.body);
+  await flushEffects();
+
+  expect(bubble(container)).toBeNull();
+});
+
+test('j landing on a suggestion opens the bubble', async () => {
+  const container = await renderSuggested();
+
+  fireEvent.keyDown(window, { key: 'j' });
+  const el = await waitForSettled(() => {
+    const b = bubble(container);
+    if (b === null) throw new Error('no bubble yet');
+    return b;
+  });
+
+  expect(within(el).getByRole('button', { name: /Accept/ })).toBeInTheDocument();
+});
+
+test('a sidebar row rejects with a comment too', async () => {
+  const container = await renderSuggested();
+  const row = await waitForSettled(() => {
+    const el = container.querySelector<HTMLElement>('.comment-sidebar [data-thread-id="s1"]');
+    if (el === null) throw new Error('no row');
+    return el;
+  });
+
+  fireEvent.click(within(row).getByRole('button', { name: 'Reject with comment' }));
+  const box = within(row).getByRole('textbox');
+  fireEvent.change(box, { target: { value: 'no' } });
+  fireEvent.keyDown(box, { key: 'Enter' });
+  const written = await lastPut();
+
+  expect(written).toContain('{==old==}{>>Rejected "old → new": no<<}{#c2}');
+});
+
+test('Escape on the bubble leaves an open drawer alone', async () => {
+  window.innerWidth = 500;
+  // A heading, so there is an outline drawer to open.
+  const container = await renderSuggested(`# Title\n\n${SUGGESTED}`);
+  const layout = container.querySelector('.layout');
+  fireEvent.click(btn(container, 'Contents'));
+  expect(layout?.classList.contains('toc-open')).toBe(true);
+  await openBubble(container);
+
+  fireEvent.keyDown(document.body, { key: 'Escape' });
+  await flushEffects();
+
+  expect(bubble(container)).toBeNull();
+  expect(layout?.classList.contains('toc-open')).toBe(true);
+});
+
+test('no bubble floats over the comment drawer', async () => {
+  window.innerWidth = 500;
+  const container = await renderSuggested();
+  fireEvent.click(btn(container, 'Comments'));
+  fireEvent.click(markById(container, 's1'));
+  await flushEffects();
+  await flushEffects();
+
+  expect(bubble(container)).toBeNull();
+});
+
+test('Escape in a sidebar field cancels that field, with the bubble open', async () => {
+  const container = await renderSuggested();
+  await openBubble(container);
+  const row = container.querySelector<HTMLElement>('.comment-sidebar [data-thread-id="s1"]');
+  if (row === null) throw new Error('no row');
+  fireEvent.click(within(row).getByRole('button', { name: 'Reject with comment' }));
+  const box = within(row).getByRole('textbox');
+
+  fireEvent.keyDown(box, { key: 'Escape' });
+  await flushEffects();
+
+  expect(within(row).queryByRole('textbox')).toBeNull();
+});
+
+test('an agent reusing a decided suggestion’s id does not inherit the selection', async () => {
+  const container = await renderSuggested();
+  const el = await openBubble(container);
+
+  fireEvent.click(within(el).getByRole('button', { name: /Accept/ }));
+  await lastPut();
+  await flushEffects();
+  // The agent's next suggestion takes the freed number.
+  h.state.content = SUGGESTED.replace('{~~old~>new~~}{#s1}', '{~~foo~>bar~~}{#s1}');
+  h.state.version = 'v2';
+  for (const cb of h.state.listeners) cb();
+  await waitForSettled(() => {
+    if (!markById(container, 's1').textContent.includes('foo')) throw new Error('not reloaded');
+  });
+
+  expect(container.querySelector('mark[data-cm-selected]')).toBeNull();
+  expect(bubble(container)).toBeNull();
+});
