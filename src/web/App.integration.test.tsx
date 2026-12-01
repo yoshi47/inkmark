@@ -740,6 +740,26 @@ describe('folding a long or resolved thread', () => {
     expect(header(thread)).toHaveTextContent('2 replies');
   });
 
+  test('closing a card near the foot of the list keeps it where it stood', async () => {
+    const { root, thread } = await renderThread(threadWith(2, false));
+    // jsdom lays nothing out: stand in for a browser that, once the list shrinks under the scroll
+    // position, pulls the card 300px down — measured once before the close, once after.
+    vi.spyOn(thread, 'getBoundingClientRect')
+      .mockReturnValueOnce(new DOMRect(0, 100, 0, 0))
+      .mockReturnValueOnce(new DOMRect(0, 400, 0, 0));
+
+    fireEvent.click(header(thread));
+
+    expect(thread).toHaveClass('folded');
+    expect(root.querySelector<HTMLElement>('.sidebar-tail')?.style.height).toBe('300px');
+  });
+
+  test('a card that does not move leaves no space under the list', async () => {
+    const { root, thread } = await renderThread(threadWith(2, false));
+    fireEvent.click(header(thread));
+    expect(root.querySelector<HTMLElement>('.sidebar-tail')?.style.height).toBe('');
+  });
+
   test('a card with no replies has no header to fold it by', async () => {
     const { thread } = await renderThread(threadWith(0, true));
     expect(thread.querySelector('.thread-header')).toBeNull();

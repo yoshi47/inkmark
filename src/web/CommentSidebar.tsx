@@ -1,4 +1,4 @@
-import { type JSX, type ReactNode, useEffect, useRef, useState } from 'react';
+import { type JSX, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   anchorText,
   type CommentMeta,
@@ -172,6 +172,36 @@ export function CommentSidebar({
   function setFold(id: string, fold: 'open' | 'collapsed'): void {
     setFolds((prev) => new Map(prev).set(id, fold));
   }
+  // A card closed near the foot of the list shrinks the list under the scroll position, and the
+  // browser pulls the scroll back to the new end: the card the reader just pressed jumps down by
+  // what it lost. The card is pinned where it stood instead, and the room the list lost is put
+  // back as blank space under the last card. That space stays: taking it away again would be the
+  // same jump, only later.
+  const pinned = useRef<{ id: string; top: number } | null>(null);
+  const tailRef = useRef<HTMLDivElement | null>(null);
+  function cardEl(id: string): HTMLElement | null {
+    for (const el of asideRef.current?.querySelectorAll<HTMLElement>('[data-thread-id]') ?? []) {
+      if (el.dataset['threadId'] === id) return el;
+    }
+    return null;
+  }
+  function foldByReader(id: string, fold: 'open' | 'collapsed'): void {
+    const el = cardEl(id);
+    pinned.current = el === null ? null : { id, top: el.getBoundingClientRect().top };
+    setFold(id, fold);
+  }
+  useLayoutEffect(() => {
+    const pin = pinned.current;
+    pinned.current = null;
+    const aside = asideRef.current;
+    const tail = tailRef.current;
+    const el = pin === null ? null : cardEl(pin.id);
+    if (pin === null || aside === null || tail === null || el === null) return;
+    const drift = el.getBoundingClientRect().top - pin.top;
+    if (drift <= 0) return;
+    tail.style.height = `${String(tail.offsetHeight + drift)}px`;
+    aside.scrollTop += drift;
+  });
   const [openedAt, setOpenedAt] = useState(0);
   const asideRef = useRef<HTMLElement | null>(null);
   const doc = parse(source);
@@ -409,13 +439,13 @@ export function CommentSidebar({
                 aria-disabled={composing}
                 onClick={() => {
                   if (composing || hasTextSelection()) return;
-                  setFold(id, fold === 'collapsed' ? 'open' : 'collapsed');
+                  foldByReader(id, fold === 'collapsed' ? 'open' : 'collapsed');
                 }}
                 onKeyDown={(e) => {
                   if (e.key !== 'Enter' && e.key !== ' ') return;
                   e.preventDefault();
                   if (composing || e.repeat) return;
-                  setFold(id, fold === 'collapsed' ? 'open' : 'collapsed');
+                  foldByReader(id, fold === 'collapsed' ? 'open' : 'collapsed');
                 }}
               >
                 <ChevronIcon />
@@ -476,7 +506,7 @@ export function CommentSidebar({
                     // A collapsed card's note is also where a reader reaches for the rest.
                     // Opening here moves nothing under the pointer: the replies unfold below the
                     // note, unlike a click on a reply in a long thread.
-                    if (fold === 'collapsed') setFold(id, 'open');
+                    if (fold === 'collapsed') foldByReader(id, 'open');
                   }}
                 >
                   {highlighted !== null ? (
@@ -520,7 +550,7 @@ export function CommentSidebar({
                         .closest('.thread')
                         ?.querySelector<HTMLElement>('.thread-header')
                         ?.focus();
-                      setFold(id, 'open');
+                      foldByReader(id, 'open');
                     }}
                   >
                     Show {replies.length - SHOWN_WHEN_FOLDED} earlier replies
@@ -785,6 +815,7 @@ export function CommentSidebar({
           </div>
         );
       })}
+      <div ref={tailRef} className="sidebar-tail" aria-hidden="true" />
     </aside>
   );
 }
