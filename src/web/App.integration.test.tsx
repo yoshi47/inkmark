@@ -747,6 +747,27 @@ describe('folding a long or resolved thread', () => {
     expect(thread).toHaveClass('actions-on-time');
   });
 
+  test('clicking the note of a folded card opens it', async () => {
+    const { thread } = await renderThread(threadWith(2, true));
+    const note = thread.querySelector<HTMLElement>('.comment');
+    if (note === null) throw new Error('no note');
+
+    fireEvent.click(note);
+
+    expect(thread).not.toHaveClass('folded');
+    expect(shownReplies(thread)).toHaveLength(2);
+  });
+
+  test('clicking a reply in a long thread leaves the earlier ones folded', async () => {
+    const { thread } = await renderThread(threadWith(5, false));
+    const reply = thread.querySelector<HTMLElement>('.reply-text');
+    if (reply === null) throw new Error('no reply');
+
+    fireEvent.click(reply);
+
+    expect(shownReplies(thread)).toHaveLength(2);
+  });
+
   test('a resolved thread with one reply counts it in the singular', async () => {
     const { thread } = await renderThread(threadWith(1, true));
     expect(within(thread).getByRole('button', { name: 'Resolved · 1 reply' })).toBeInTheDocument();

@@ -214,9 +214,9 @@ export function CommentSidebar({
   }
   // A mark clicked in the body opens its thread, so the scroll lands on the whole conversation.
   // Latched by seq, in render like widenedAt below so the row is open before the scroll effect
-  // measures it. Not for a click in the sidebar: there the reader has the toggle in reach, and
-  // opening the card under the pointer would move what they just clicked. Nor for the j/k tour:
-  // see openSelected.
+  // measures it. Not for every click in the sidebar: a reply clicked in a long thread would have
+  // the earlier ones unfold above it and move it from under the pointer, so there only the note
+  // opens its card (below). Nor for the j/k tour: see openSelected.
   if (openSelected && selectedId !== null && selectSeq > openedAt) {
     setOpenedAt(selectSeq);
     const root = roots.find((r) => r.id === selectedId);
@@ -437,6 +437,10 @@ export function CommentSidebar({
                   className="comment"
                   onSelect={() => {
                     onSelect(id);
+                    // The note is what a reader clicks to see the rest, not the small toggle
+                    // under it. Opening here moves nothing under the pointer: the replies unfold
+                    // below the note, unlike a click on a reply in a long thread.
+                    if (fold !== 'open') setExpanded(id, true);
                   }}
                 >
                   {highlighted !== null ? (
