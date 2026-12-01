@@ -330,18 +330,28 @@ mark[data-cm-kind='substitution'] > ins {
   padding: 0 2px;
   text-decoration: none;
 }
+/* The old half is struck through as a deletion is: in dark mode the two pale fills sit at nearly
+   the same lightness, and colour alone could not say which half goes. */
 mark[data-cm-kind='substitution'] > del {
   background: #f3b0b0;
+  text-decoration: line-through;
 }
 mark[data-cm-kind='substitution'] > ins {
   background: #aef0ae;
 }
+/* On the pair, not on del alone: a half that renders empty would leave the gap standing. */
+mark[data-cm-kind='substitution'] > del + ins {
+  margin-left: 2px;
+}
 /* The thread the reader is on, painted on the body mark so j/k has something to land on even with
    the comment panel closed. An outline, not a background: the mark's own colour is what says which
-   kind it is, and a second fill would cover it. */
+   kind it is, and a second fill would cover it. The soft ring outside it keeps the outline legible
+   beside red and green fills on a dark page; kept narrow, since a mark running over several lines
+   paints it over the lines above and below. */
 mark[data-cm-selected] {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
 .toc-sidebar {
@@ -1022,10 +1032,89 @@ mark[data-cm-selected] {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+/* A card like a thread's, so a suggestion reads as an entry of the same list rather than a loose
+   line with two buttons hanging off it. The left edge carries the green the change itself wears. */
 .suggestion {
-  border-left: 3px solid var(--accent);
-  padding-left: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius);
+  box-shadow: inset 3px 0 0 #aef0ae;
+  padding: 0.5rem 0.5rem 0.5rem 0.75rem;
   margin-bottom: 0.75rem;
+  background: var(--panel-bg);
+}
+/* The change drawn as the body draws it, on the same pale fills, so dark text stays legible. */
+.suggestion-label .sg-old,
+.suggestion-label .sg-new {
+  border-radius: 2px;
+  padding: 0 2px;
+  color: #1a1a1a;
+}
+.suggestion-label .sg-old {
+  background: #f3b0b0;
+  text-decoration: line-through;
+}
+.suggestion-label .sg-new {
+  background: #aef0ae;
+  text-decoration: none;
+}
+.suggestion-label .sg-arrow,
+.suggestion-label .sg-sign {
+  color: var(--muted);
+}
+.suggestion-meta {
+  margin-top: 0.25rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.suggestion-meta .thread-time {
+  display: inline;
+}
+.suggestion .reply-box {
+  margin-top: 0.5rem;
+}
+/* Accept and Reject sit a gap apart and in their own colours, so a slip of the pointer cannot
+   decide the change the other way unnoticed. */
+.suggestion-actions {
+  display: flex;
+  gap: 0.25rem;
+  margin-top: 0.5rem;
+}
+.suggestion-actions .suggestion-reject {
+  margin-right: 0.5rem;
+}
+.icon-button.suggestion-accept {
+  color: #1a7f37;
+}
+.icon-button.suggestion-reject {
+  color: #cf222e;
+}
+.icon-button.suggestion-accept:hover {
+  border-color: #1a7f37;
+  color: #1a7f37;
+}
+.icon-button.suggestion-reject:hover {
+  border-color: #cf222e;
+  color: #cf222e;
+}
+@media (prefers-color-scheme: dark) {
+  .icon-button.suggestion-accept,
+  .icon-button.suggestion-accept:hover {
+    color: #3fb950;
+    border-color: color-mix(in srgb, #3fb950 50%, var(--border));
+  }
+  .icon-button.suggestion-reject,
+  .icon-button.suggestion-reject:hover {
+    color: #f85149;
+    border-color: color-mix(in srgb, #f85149 50%, var(--border));
+  }
+}
+/* The same pair in the body's bubble, on its dark overlay in either theme. Both classes, to outrank
+   the bubble's own `button:not(.reply-send)`, which sets every word to the overlay colour. */
+.selection-popover.suggestion-popover button.suggestion-accept {
+  color: #56d364;
+}
+.selection-popover.suggestion-popover button.suggestion-reject {
+  color: #ff7b72;
 }
 /* Clickable labels that scroll to their mark: role="button" divs, so their text
    stays selectable. See ScrollLabel in CommentSidebar.tsx. */

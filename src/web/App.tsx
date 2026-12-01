@@ -14,6 +14,7 @@ import {
   insertComment,
   insertHighlight,
   parse,
+  rejectSuggestionWithComment,
   removeComment,
   removeHighlight,
   setResolved,
@@ -36,6 +37,7 @@ import { leakedDelimitersIn } from './delimiterLeaks.js';
 import { CommentsIcon, ContentsIcon, ViewIcon } from './HeaderIcons.js';
 import { MarkdownView } from './MarkdownView.js';
 import { SelectionPopover } from './SelectionPopover.js';
+import { SuggestionPopover } from './SuggestionPopover.js';
 import { hasTextSelection } from './textSelection.js';
 import { collectHeadings, pickActive, type TocEntry } from './toc.js';
 import { TocSidebar } from './TocSidebar.js';
@@ -315,6 +317,10 @@ export function App(): JSX.Element {
         // contain" — words this message also says. Behind it, a line break
         // would be reported as a fault in the selection instead of in the text.
         alert('A comment inside the body cannot contain a line break.');
+      } else if (err instanceof Error && err.message.startsWith('comment may not contain')) {
+        // Ahead of the selection message below: here it is the words typed that hold the
+        // delimiter, and blaming the range would send the user looking at the wrong thing.
+        alert(`A comment cannot contain a CriticMarkup delimiter: ${err.message}`);
       } else if (err instanceof Error && err.message.includes('may not contain')) {
         alert(`This range cannot be marked (it contains a CriticMarkup delimiter): ${err.message}`);
       } else if (err instanceof Error) {
@@ -324,6 +330,44 @@ export function App(): JSX.Element {
       }
       return false;
     }
+  }
+
+  // `expectedInner` is the change as the reader saw it; see findSuggestion in rfm/suggest.ts.
+  // The selection is dropped with the mark: ids are allocated from the highest in use, so an agent's
+  // next suggestion can take this one's number, and a selection left standing would open on it.
+  function decideSuggestion(id: string, action: 'accept' | 'reject', expectedInner: string): void {
+    void save((src) => applySuggestion(src, id, action, expectedInner)).then((saved) => {
+      if (saved) setSelected((prev) => (prev?.id === id ? null : prev));
+    });
+  }
+
+  // The new comment becomes the selection, from 'body' so the sidebar scrolls its row into view:
+  // the suggestion the reader was on is gone, and this is where what they wrote now lives.
+  async function rejectWithComment(
+    id: string,
+    reason: string,
+    expectedInner: string,
+  ): Promise<boolean> {
+    // Holds the id from the transform that was written: after a 409 the transform runs again on the
+    // fresh document, and the last run is the one on disk.
+    const landed: { id: string | null } = { id: null };
+    const saved = await save((src) => {
+      const out = rejectSuggestionWithComment(
+        src,
+        id,
+        reason,
+        'user',
+        new Date().toISOString(),
+        expectedInner,
+      );
+      landed.id = out.id;
+      return out.md;
+    });
+    const commentId = landed.id;
+    if (saved && commentId !== null) {
+      setSelected((prev) => ({ id: commentId, seq: (prev?.seq ?? 0) + 1, from: 'body' }));
+    }
+    return saved;
   }
 
   function scrollToSpan(id: string): void {
@@ -955,6 +999,14 @@ export function App(): JSX.Element {
           )
         }
       />
+      <SuggestionPopover
+        selected={selected}
+        spans={spans}
+        rootRef={articleRef}
+        drawerOpen={showComments}
+        onApply={decideSuggestion}
+        onRejectWithComment={rejectWithComment}
+      />
       {/* Drag (or arrow-key) the border between body and comments to resize the column. role=
           separator with the value range makes it a first-class resizer for the keyboard and screen
           reader; CSS hides it at the narrow width where the panel is a drawer. */}
@@ -988,7 +1040,8 @@ export function App(): JSX.Element {
         }
         onResolve={(id) => void save((src) => setResolved(src, id, true))}
         onSelect={selectAndScroll}
-        onSuggestion={(id, action) => void save((src) => applySuggestion(src, id, action))}
+        onSuggestion={decideSuggestion}
+        onRejectWithComment={rejectWithComment}
         onRemove={(id) => void save((src) => removeHighlight(src, id))}
         onRemoveComment={(id) => void save((src) => removeComment(src, id))}
       />
