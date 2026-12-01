@@ -785,17 +785,19 @@ mark[data-cm-selected] {
   width: 0.9rem;
   height: 0.9rem;
 }
-/* A reply's Edit is the same control as the card's, so it keeps that box and glyph. What changes
-   is only where it stands: inline, a box like this would sit on the text's baseline and hang above
-   the words, so it centres on the line; and the square's border is dropped, since a frame drawn
-   around one lone glyph in the prose is all edge and no control. */
-.reply .icon-button {
+/* A note's or a reply's Edit keeps the .icon-button box and glyph but stands inline, beside the
+   words it edits: a box like this would sit on the text's baseline and hang above the words, so it
+   centres on the line; and the square's border is dropped, since a frame drawn around one lone
+   glyph in the prose is all edge and no control. */
+.reply .icon-button,
+.comment-line .icon-button {
   vertical-align: middle;
   border: none;
   background: none;
   color: var(--muted);
 }
-.reply .icon-button:hover {
+.reply .icon-button:hover,
+.comment-line .icon-button:hover {
   border: none;
   color: var(--text);
 }
@@ -872,15 +874,17 @@ mark[data-cm-selected] {
 .thread-author {
   color: var(--muted);
 }
-/* The reply's words and its Edit on one line: the text takes the row and the icon keeps its
-   square, so a long reply wraps under itself instead of pushing the pencil past the edge. The
+/* A note's or a reply's words and its Edit on one line: the text takes the row and the icon keeps
+   its square, so a long reply wraps under itself instead of pushing the pencil past the edge. The
    words are a control — pressing them goes to the mark this thread answers — which is what the
    cursor is for; the chip row below is where a reply's own targets live. */
-.reply-line {
+.reply-line,
+.comment-line {
   display: flex;
   align-items: flex-start;
   gap: 0.25rem;
 }
+.comment-line .comment,
 .reply-text {
   flex: 1;
   min-width: 0;
@@ -909,19 +913,20 @@ mark[data-cm-selected] {
 .comment-sidebar button.cm-ref:hover {
   border-color: var(--accent);
 }
-/* A thread's controls, and a reply's Edit, appear on the entry the reader is on: a card is its
+/* A thread's controls, and a note's or a reply's Edit, appear on the entry the reader is on: a card is its
    words until asked, instead of a row of buttons under every one. A pointer device with no hover
    keeps them out in the open — there is no "on" for them to appear on. A reference chip is not
    one of them: it is content the reader is meant to see. */
 @media (hover: hover) {
   .reply button:not(.cm-ref),
+  .comment-line button,
   .thread-actions {
     opacity: 0;
   }
   /* Laid beside the card's closing timestamp rather than kept in a row of their own: an invisible
      row still takes its height, and every card ended in an empty band two lines tall. The
      timestamp line is the one place with room: at the foot, so the row comes where the tab order
-     puts it, and short, so it hides no words. The line reserves the row's width — four
+     puts it, and short, so it hides no words. The line reserves the row's width — three
      .icon-button squares and a gap each, the last parting the date from the row — and is as
      tall as a button, so the date can never run under the row. The reservation is permanent, not
      only while the row shows: granted on hover, a date that wraps would reflow the card under
@@ -929,7 +934,7 @@ mark[data-cm-selected] {
      `actions-on-time` is set only when such a line ends the card and no field is open
      (CommentSidebar.tsx); otherwise the row stays in the flow. */
   .thread.actions-on-time {
-    --thread-actions-w: calc(4 * 1.7rem + 4 * 0.25rem);
+    --thread-actions-w: calc(3 * 1.7rem + 3 * 0.25rem);
   }
   .thread.actions-on-time .thread-actions {
     position: absolute;
@@ -946,6 +951,8 @@ mark[data-cm-selected] {
   }
   .reply:hover button:not(.cm-ref),
   .reply:focus-within button:not(.cm-ref),
+  .comment-line:hover button,
+  .comment-line:focus-within button,
   .thread:hover .thread-actions,
   .thread:focus-within .thread-actions {
     opacity: 1;
