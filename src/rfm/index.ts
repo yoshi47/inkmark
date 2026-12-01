@@ -20,6 +20,6 @@ export {
   parse,
   threadIds,
 } from './parse.js';
-export { applySuggestion, isSuggestion } from './suggest.js';
+export { applySuggestion, isSuggestion, rejectSuggestionWithComment } from './suggest.js';
 export { tokenize } from './tokenize.js';
 export * from './types.js';
