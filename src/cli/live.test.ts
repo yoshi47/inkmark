@@ -147,6 +147,17 @@ describe('newComments', () => {
     expect(fresh[0]?.by).toBe('user');
   });
 
+  it('carries a note the viewer wrote into the body, not the endmatter', () => {
+    const fresh = newComments(parse(DOC), new Set());
+    expect(fresh[0]?.body).toBe('定義がまだない');
+  });
+
+  it('carries a reply body from the endmatter', () => {
+    const doc = parse(DOC_WITH_REPLY);
+    const fresh = newComments(doc, new Set(), 'AI');
+    expect(fresh[0]?.body).toBe('ファイルが唯一の状態です');
+  });
+
   it('leaves out what was already reported', () => {
     const doc = parse(DOC_WITH_REPLY);
     expect(newComments(doc, new Set(['c1', 'c2']))).toEqual([]);
