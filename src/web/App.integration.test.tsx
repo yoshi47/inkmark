@@ -1312,9 +1312,9 @@ test('an armed document with no waiter says so, until one arrives', async () => 
         throw new Error('header not rendered yet');
       }
     });
-    const idle = getByRole('button', { name: 'No agent: No agent is waiting' });
+    const idle = getByRole('button', { name: 'Live · queued: No agent is waiting' });
     expect(idle).toHaveClass('live-status--idle');
-    expect(idle).toHaveTextContent('No agent');
+    expect(idle).toHaveTextContent('Live · queued');
     expect(idle).toHaveAccessibleDescription(/no agent is waiting right now/);
     // Still on: the switch is armed, only the listener is missing.
     expect(getByRole('switch', LIVE_SWITCH)).toHaveAttribute('aria-checked', 'true');
