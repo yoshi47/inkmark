@@ -835,7 +835,9 @@ mark[data-cm-selected] {
   color: var(--muted);
   font-size: 0.75rem;
 }
-.thread.resolved {
+/* Its words fade, not the whole card: the header is what closes it again, and at half strength
+   on top of --muted it fell below a readable contrast. */
+.thread.resolved > :not(.thread-header) {
   opacity: 0.5;
 }
 .thread.selected,
@@ -917,13 +919,58 @@ mark[data-cm-selected] {
 .comment-sidebar button.cm-ref:hover {
   border-color: var(--accent);
 }
-/* The fold of a long or resolved thread. Plain text rather than a bordered button: it stands in for
-   replies, and a box there would read as one more control in the card's action row. Always visible,
-   unlike the hover-only actions: it is the only sign that the card holds more than it shows. */
+/* A card with replies opens and closes from its top row: the quote it is anchored to, and how many
+   replies it holds. Pulled out to the card's edges so the whole band is the target, not only the
+   chevron. */
+.thread-header {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin: -0.5rem -0.5rem 0.35rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: var(--ui-radius) var(--ui-radius) 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+/* A tint shows how far the target reaches: the row looks like a line of text, not a control. */
+.thread-header:hover {
+  color: var(--text);
+  background: var(--sidebar-bg);
+}
+.thread-header:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.thread-header[aria-disabled='true'] {
+  cursor: default;
+}
+.thread-header .thread-anchor {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.thread-count {
+  flex-shrink: 0;
+}
+.thread-chevron {
+  flex-shrink: 0;
+  width: 0.8rem;
+  height: 0.8rem;
+  transition: transform 0.15s;
+}
+.thread-header[aria-expanded='true'] .thread-chevron {
+  transform: rotate(90deg);
+}
+/* With no quote to show (a highlight's words are its note), the count still sits at the right. */
+.thread-spacer {
+  flex: 1;
+}
+/* "Show N earlier replies" in a long thread. Plain text rather than a bordered button: it stands
+   in for replies, and a box there would read as one more control in the card's action row. Always
+   visible, unlike the hover-only actions: it is the sign that replies are missing above. */
 .comment-sidebar button.thread-toggle {
-  display: block;
   align-self: flex-start;
-  margin-top: 0.25rem;
   font: inherit;
   font-size: 0.75rem;
   padding: 0;
@@ -936,17 +983,16 @@ mark[data-cm-selected] {
   color: var(--accent);
   text-decoration: underline;
 }
-/* A folded resolved card is drawn at full strength, unlike an open resolved one: faded on top of the
-   muted toggle, its only control fell below a readable contrast, and the toggle already says
-   "Resolved". The note steps back in colour instead. */
-.thread.resolved.folded {
+/* A collapsed resolved card is drawn at full strength, unlike an open resolved one: the header
+   already says "Resolved", and the note steps back in colour instead. */
+.thread.resolved.folded > * {
   opacity: 1;
 }
 .thread.folded .comment-line .comment {
   color: var(--muted);
 }
-/* A folded resolved card is a line to skim past: its note cut to two lines, the full text one
-   click away on the toggle under it. Not a highlight: its quote already has a bounded box that
+/* A collapsed card is a line to skim past: its note cut to two lines, the full text one click
+   away on its header. Not a highlight: its quote already has a bounded box that
    scrolls (below), and a clamp there would leave the tail unreachable to copy. */
 .thread.folded:not(.highlight) .comment-line .comment {
   display: -webkit-box;

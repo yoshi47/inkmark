@@ -27,14 +27,17 @@ function removalPrompt(subject: string, replies: number): string {
 /** The replies a folded long thread still shows: the latest, where the conversation stands. */
 const SHOWN_WHEN_FOLDED = 2;
 
+/** Replies all shown, none shown, or only the latest few (SHOWN_WHEN_FOLDED). */
+type Fold = 'open' | 'collapsed' | 'earlier';
+
 /**
- * How a thread is drawn before the reader opens it. A resolved one folds to its note and a reply
- * count: it was read when it was settled. An open one keeps its note and latest replies and folds
- * the middle, which is what a long back-and-forth fills the column with. Two hidden replies at
- * least: a fold hiding one costs as much room as the reply it hides.
+ * How a thread is drawn before the reader sets it from its header. A resolved one collapses to
+ * its note: it was read when it was settled. An open one keeps its note and latest replies and
+ * folds the middle, which is what a long back-and-forth fills the column with. Two hidden replies
+ * at least: a fold hiding one costs as much room as the reply it hides.
  */
-function foldOf(meta: CommentMeta | null, replies: number): 'open' | 'resolved' | 'earlier' {
-  if (meta?.resolved === true && replies > 0) return 'resolved';
+function foldOf(meta: CommentMeta | null, replies: number): Fold {
+  if (meta?.resolved === true && replies > 0) return 'collapsed';
   if (replies >= SHOWN_WHEN_FOLDED + 2) return 'earlier';
   return 'open';
 }
@@ -162,17 +165,12 @@ export function CommentSidebar({
   const [replyingId, setReplyingId] = useState<string | null>(null);
   // The suggestion whose reject-with-comment field is open.
   const [rejectingId, setRejectingId] = useState<string | null>(null);
-  // Threads the reader opened past their folded form (see foldOf). Kept open until they fold
-  // them again: collapsing a card the moment it lost the selection would pull every card under
-  // it up while the sidebar smooth-scrolls to the next one.
-  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(new Set());
-  function setExpanded(id: string, open: boolean): void {
-    setExpandedIds((prev) => {
-      const next = new Set(prev);
-      if (open) next.add(id);
-      else next.delete(id);
-      return next;
-    });
+  // How the reader set a card from its header, over the fold foldOf gives it. Kept until they set
+  // it again: collapsing a card the moment it lost the selection would pull every card under it
+  // up while the sidebar smooth-scrolls to the next one.
+  const [folds, setFolds] = useState<ReadonlyMap<string, 'open' | 'collapsed'>>(new Map());
+  function setFold(id: string, fold: 'open' | 'collapsed'): void {
+    setFolds((prev) => new Map(prev).set(id, fold));
   }
   const [openedAt, setOpenedAt] = useState(0);
   const asideRef = useRef<HTMLElement | null>(null);
@@ -208,9 +206,13 @@ export function CommentSidebar({
 
   // An id a removed thread leaves behind is dropped, or a later thread given the same id would
   // start out open.
-  const stale = [...expandedIds].filter((id) => !roots.some((r) => r.id === id));
+  function foldFor(id: string, meta: CommentMeta | null): Fold {
+    return folds.get(id) ?? foldOf(meta, repliesUnder(comments, id).length);
+  }
+
+  const stale = [...folds.keys()].filter((id) => !roots.some((r) => r.id === id));
   if (stale.length > 0) {
-    setExpandedIds((prev) => new Set([...prev].filter((id) => !stale.includes(id))));
+    setFolds((prev) => new Map([...prev].filter(([id]) => !stale.includes(id))));
   }
   // A mark clicked in the body opens its thread, so the scroll lands on the whole conversation.
   // Latched by seq, in render like widenedAt below so the row is open before the scroll effect
@@ -220,13 +222,7 @@ export function CommentSidebar({
   if (openSelected && selectedId !== null && selectSeq > openedAt) {
     setOpenedAt(selectSeq);
     const root = roots.find((r) => r.id === selectedId);
-    if (
-      root !== undefined &&
-      foldOf(root.meta, repliesUnder(comments, root.id).length) !== 'open' &&
-      !expandedIds.has(root.id)
-    ) {
-      setExpanded(root.id, true);
-    }
+    if (root !== undefined && foldFor(root.id, root.meta) !== 'open') setFold(root.id, 'open');
   }
 
   // Collect suggestion IDs from both endmatter and inline spans, then put both sources
@@ -371,11 +367,9 @@ export function CommentSidebar({
         const composing =
           replyingId === id || (editingId !== null && threadIds(doc, id).has(editingId));
         if (composing) classes.push('composing');
-        const fold = composing || expandedIds.has(id) ? 'open' : foldOf(meta, replies.length);
-        if (fold === 'resolved') classes.push('folded');
+        const fold: Fold = composing ? 'open' : foldFor(id, meta);
+        if (fold === 'collapsed') classes.push('folded');
         const shownReplies = fold === 'earlier' ? replies.slice(-SHOWN_WHEN_FOLDED) : replies;
-        // Offered only where folding would hide something, so a short thread grows no control.
-        const foldable = foldOf(meta, replies.length) !== 'open' && !composing;
         const when = meta === null ? null : stamp(meta.at);
         // The actions may only be laid over the card when its last line is a timestamp: a
         // short line with room beside it. Over the words of a note they would hide its end
@@ -391,7 +385,7 @@ export function CommentSidebar({
             : stamp(lastReply[1].at) !== null
               ? lastReply[0]
               : null;
-        if (footStamp !== null && !composing && fold !== 'resolved')
+        if (footStamp !== null && !composing && fold !== 'collapsed')
           classes.push('actions-on-time');
         function timeClass(owner: string): string {
           return owner === footStamp ? 'thread-time actions-slot' : 'thread-time';
@@ -401,12 +395,54 @@ export function CommentSidebar({
         const anchor = highlighted === null ? anchorText(doc, id) : null;
         return (
           <div key={id} className={classes.join(' ')} data-thread-id={id}>
-            {anchor !== null && anchor !== '' && (
-              // A blockquote so assistive tech hears it as the quoted passage; the title is for
-              // the pointer, giving back what the one-line ellipsis cuts off.
-              <blockquote className="thread-anchor" title={anchor}>
-                {anchor}
-              </blockquote>
+            {replies.length > 0 ? (
+              // The whole header row opens and closes the card, the place a card's fold control
+              // is looked for. A div with the button role, as ScrollLabel is, so the quote in it
+              // can still be selected and copied. Inert while a field is open: collapsing would
+              // have to wait for it to close, and a press that does nothing until then reads as
+              // broken.
+              <div
+                className="thread-header"
+                role="button"
+                tabIndex={0}
+                aria-expanded={fold !== 'collapsed'}
+                aria-disabled={composing}
+                onClick={() => {
+                  if (composing || hasTextSelection()) return;
+                  setFold(id, fold === 'collapsed' ? 'open' : 'collapsed');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' && e.key !== ' ') return;
+                  e.preventDefault();
+                  if (composing || e.repeat) return;
+                  setFold(id, fold === 'collapsed' ? 'open' : 'collapsed');
+                }}
+              >
+                <ChevronIcon />
+                {/* The quote keeps its title for what the one-line ellipsis cuts off. A span,
+                    not the blockquote a card without replies uses: a button's content is read
+                    as one name, and a block inside it is not heard as a quote anyway. */}
+                {anchor !== null && anchor !== '' ? (
+                  <span className="thread-anchor" title={anchor}>
+                    {anchor}
+                  </span>
+                ) : (
+                  <span className="thread-spacer" />
+                )}
+                <span className="thread-count">
+                  {meta?.resolved === true ? 'Resolved · ' : ''}
+                  {replyCount(replies.length)}
+                </span>
+              </div>
+            ) : (
+              anchor !== null &&
+              anchor !== '' && (
+                // A blockquote so assistive tech hears it as the quoted passage; the title is for
+                // the pointer, giving back what the one-line ellipsis cuts off.
+                <blockquote className="thread-anchor" title={anchor}>
+                  {anchor}
+                </blockquote>
+              )
             )}
             {editingId === id ? (
               <CommentEditor
@@ -437,10 +473,10 @@ export function CommentSidebar({
                   className="comment"
                   onSelect={() => {
                     onSelect(id);
-                    // The note is what a reader clicks to see the rest, not the small toggle
-                    // under it. Opening here moves nothing under the pointer: the replies unfold
-                    // below the note, unlike a click on a reply in a long thread.
-                    if (fold !== 'open') setExpanded(id, true);
+                    // A collapsed card's note is also where a reader reaches for the rest.
+                    // Opening here moves nothing under the pointer: the replies unfold below the
+                    // note, unlike a click on a reply in a long thread.
+                    if (fold === 'collapsed') setFold(id, 'open');
                   }}
                 >
                   {highlighted !== null ? (
@@ -472,25 +508,24 @@ export function CommentSidebar({
             {when !== null && meta !== null && (
               <Stamp className={timeClass(id)} at={meta.at} when={when} />
             )}
-            {/* One button in one place whichever way the card is folded: swapping in another
-                element would unmount the one just pressed and drop keyboard focus to <body>. */}
-            {foldable && (
-              <button
-                className="thread-toggle"
-                aria-expanded={fold === 'open'}
-                onClick={() => {
-                  setExpanded(id, fold !== 'open');
-                }}
-              >
-                {fold === 'resolved'
-                  ? `Resolved · ${replyCount(replies.length)}`
-                  : fold === 'earlier'
-                    ? `Show ${String(replies.length - SHOWN_WHEN_FOLDED)} earlier replies`
-                    : 'Show fewer'}
-              </button>
-            )}
-            {fold !== 'resolved' && replies.length > 0 && (
+            {fold !== 'collapsed' && replies.length > 0 && (
               <div className="thread-replies">
+                {fold === 'earlier' && (
+                  <button
+                    className="thread-toggle"
+                    onClick={(e) => {
+                      // This button goes with the fold it opens; focus moves to the header, which
+                      // stays, instead of dropping to <body>.
+                      e.currentTarget
+                        .closest('.thread')
+                        ?.querySelector<HTMLElement>('.thread-header')
+                        ?.focus();
+                      setFold(id, 'open');
+                    }}
+                  >
+                    Show {replies.length - SHOWN_WHEN_FOLDED} earlier replies
+                  </button>
+                )}
                 {shownReplies.map(([rid, r]) => {
                   const refs = referenceIds(r.body ?? '');
                   const replyWhen = stamp(r.at);
@@ -580,9 +615,9 @@ export function CommentSidebar({
             )}
             {/* The row of actions, kept apart from the field above it: laid out as bare
                 siblings they sat flush against the reply box, one block of controls.
-                A folded resolved card has none: it is a line to skim past, and the
-                three buttons would make it taller than the summary that replaced the replies. */}
-            {fold !== 'resolved' && (
+                A collapsed card has none: it is a line to skim past, and the three buttons
+                would make it taller than the note it was cut down to. */}
+            {fold !== 'collapsed' && (
               <div className="thread-actions">
                 {replyingId !== id && (
                   <button
@@ -800,6 +835,23 @@ function PencilIcon(): JSX.Element {
     <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
       <path
         d="M10.5 3.5 12.5 5.5 6 12 3.5 12.5 4 10zM9.1 4.9 11.1 6.9"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+// Points right while the card is collapsed and turns down when open (theme.css keys the turn on
+// the header's aria-expanded), the disclosure triangle a header that opens and closes wears.
+function ChevronIcon(): JSX.Element {
+  return (
+    <svg className="thread-chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path
+        d="M6 3.5 10.5 8 6 12.5"
         fill="none"
         stroke="currentColor"
         strokeWidth="1.5"

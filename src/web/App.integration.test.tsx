@@ -693,24 +693,81 @@ describe('folding a long or resolved thread', () => {
     return [...thread.querySelectorAll('.reply-text')].map((r) => r.textContent);
   }
 
-  test('a long open thread shows its latest two replies and folds the rest', async () => {
-    const { thread } = await renderThread(threadWith(5, false));
-    expect(shownReplies(thread)).toEqual(['AI: answer 4', 'AI: answer 5']);
+  function header(thread: HTMLElement): HTMLElement {
+    const el = thread.querySelector<HTMLElement>('.thread-header');
+    if (el === null) throw new Error('no header');
+    return el;
+  }
 
-    fireEvent.click(within(thread).getByRole('button', { name: 'Show 3 earlier replies' }));
-    expect(shownReplies(thread)).toHaveLength(5);
+  test('a card with replies opens and closes from its header', async () => {
+    const { thread } = await renderThread(threadWith(2, false));
+    expect(header(thread)).toHaveAttribute('aria-expanded', 'true');
+    expect(header(thread)).toHaveTextContent('target text');
+    expect(header(thread)).toHaveTextContent('2 replies');
 
-    fireEvent.click(within(thread).getByRole('button', { name: 'Show fewer' }));
-    expect(shownReplies(thread)).toEqual(['AI: answer 4', 'AI: answer 5']);
+    fireEvent.click(header(thread));
+    expect(thread).toHaveClass('folded');
+    expect(shownReplies(thread)).toEqual([]);
+    expect(header(thread)).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.keyDown(header(thread), { key: 'Enter' });
+    expect(shownReplies(thread)).toHaveLength(2);
   });
 
-  test('a thread with three replies is shown whole, with no fold to press', async () => {
+  test('Space toggles the header as Enter does', async () => {
+    const { thread } = await renderThread(threadWith(2, false));
+    fireEvent.keyDown(header(thread), { key: ' ' });
+    expect(thread).toHaveClass('folded');
+  });
+
+  test('a long thread closes from its header and reopens whole', async () => {
+    const { thread } = await renderThread(threadWith(5, false));
+    expect(header(thread)).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.click(header(thread));
+    expect(shownReplies(thread)).toEqual([]);
+
+    fireEvent.click(header(thread));
+    expect(shownReplies(thread)).toHaveLength(5);
+  });
+
+  test('a highlight with replies heads its card with the count alone', async () => {
+    const { thread } = await renderThread(
+      threadWith(2, false).replace('{==target text==}{>>a note<<}{#c1}', '{==target text==}{#c1}'),
+    );
+    expect(thread.querySelector('.thread-header .thread-anchor')).toBeNull();
+    expect(thread.querySelector('.thread-header .thread-spacer')).not.toBeNull();
+    expect(header(thread)).toHaveTextContent('2 replies');
+  });
+
+  test('a card with no replies has no header to fold it by', async () => {
+    const { thread } = await renderThread(threadWith(0, true));
+    expect(thread.querySelector('.thread-header')).toBeNull();
+    expect(thread).not.toHaveClass('folded');
+    // Its quote stays a blockquote, as before.
+    expect(thread.querySelector('blockquote.thread-anchor')).toHaveTextContent('target text');
+  });
+
+  test('a long open thread shows its latest two replies until asked for the rest', async () => {
+    const { thread } = await renderThread(threadWith(5, false));
+    expect(shownReplies(thread)).toEqual(['AI: answer 4', 'AI: answer 5']);
+    const more = within(thread).getByRole('button', { name: 'Show 3 earlier replies' });
+    more.focus();
+
+    fireEvent.click(more);
+
+    expect(shownReplies(thread)).toHaveLength(5);
+    // The button left with the fold it opened; focus went to the header rather than <body>.
+    expect(header(thread)).toHaveFocus();
+  });
+
+  test('a thread with three replies is shown whole', async () => {
     const { thread } = await renderThread(threadWith(3, false));
     expect(shownReplies(thread)).toHaveLength(3);
     expect(thread.querySelector('.thread-toggle')).toBeNull();
   });
 
-  test('four replies are where folding starts', async () => {
+  test('four replies are where folding the middle starts', async () => {
     const { thread } = await renderThread(threadWith(4, false));
     expect(shownReplies(thread)).toEqual(['AI: answer 3', 'AI: answer 4']);
     expect(
@@ -718,36 +775,27 @@ describe('folding a long or resolved thread', () => {
     ).toBeInTheDocument();
   });
 
-  test('the fold is one button that keeps focus as it is pressed', async () => {
-    const { thread } = await renderThread(threadWith(5, false));
-    const toggle = within(thread).getByRole('button', { name: 'Show 3 earlier replies' });
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    toggle.focus();
-
-    fireEvent.click(toggle);
-
-    expect(toggle).toHaveAccessibleName('Show fewer');
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(toggle).toHaveFocus();
-  });
-
-  test('a resolved thread folds to its note and a reply count, with no actions', async () => {
+  test('a resolved thread starts collapsed to its note, with no actions', async () => {
     const { thread } = await renderThread(threadWith(2, true));
     expect(thread).toHaveClass('folded');
+    expect(header(thread)).toHaveTextContent('Resolved · 2 replies');
     expect(thread.querySelector('.comment')).toHaveTextContent('user: a note');
     expect(shownReplies(thread)).toEqual([]);
     expect(within(thread).queryByRole('button', { name: 'Reply' })).toBeNull();
-
     expect(thread).not.toHaveClass('actions-on-time');
 
-    fireEvent.click(within(thread).getByRole('button', { name: 'Resolved · 2 replies' }));
-    expect(thread).not.toHaveClass('folded');
+    fireEvent.click(header(thread));
     expect(shownReplies(thread)).toHaveLength(2);
     expect(within(thread).getByRole('button', { name: 'Reply' })).toBeInTheDocument();
     expect(thread).toHaveClass('actions-on-time');
   });
 
-  test('clicking the note of a folded card opens it', async () => {
+  test('a resolved thread with one reply counts it in the singular', async () => {
+    const { thread } = await renderThread(threadWith(1, true));
+    expect(header(thread)).toHaveTextContent('Resolved · 1 reply');
+  });
+
+  test('clicking the note of a collapsed card opens it', async () => {
     const { thread } = await renderThread(threadWith(2, true));
     const note = thread.querySelector<HTMLElement>('.comment');
     if (note === null) throw new Error('no note');
@@ -768,12 +816,7 @@ describe('folding a long or resolved thread', () => {
     expect(shownReplies(thread)).toHaveLength(2);
   });
 
-  test('a resolved thread with one reply counts it in the singular', async () => {
-    const { thread } = await renderThread(threadWith(1, true));
-    expect(within(thread).getByRole('button', { name: 'Resolved · 1 reply' })).toBeInTheDocument();
-  });
-
-  test('the j/k tour passes a folded thread without opening it', async () => {
+  test('the j/k tour passes a collapsed thread without opening it', async () => {
     const { thread } = await renderThread(threadWith(5, true));
     fireEvent.keyDown(window, { key: 'j' });
     await waitForSettled(() => {
@@ -782,28 +825,26 @@ describe('folding a long or resolved thread', () => {
     expect(thread).toHaveClass('folded');
   });
 
-  test('a resolved thread with no replies has nothing to fold', async () => {
-    const { thread } = await renderThread(threadWith(0, true));
-    expect(thread).not.toHaveClass('folded');
-    expect(thread.querySelector('.thread-toggle')).toBeNull();
-  });
-
-  test('clicking its mark in the body opens a folded thread, and it stays open', async () => {
+  test('clicking its mark in the body opens a collapsed thread, and it stays open', async () => {
     const { root, thread } = await renderThread(threadWith(5, true));
     fireEvent.click(markById(root, 'c1'));
     await scrollSettled();
     expect(shownReplies(thread)).toHaveLength(5);
 
-    // Folding it again by hand is not undone by the selection still standing on it.
-    fireEvent.click(within(thread).getByRole('button', { name: 'Show fewer' }));
+    // Closing it again by hand is not undone by the selection still standing on it.
+    fireEvent.click(header(thread));
     expect(thread).toHaveClass('folded');
   });
 
-  test('writing a reply shows the whole thread being answered', async () => {
+  test('writing a reply shows the whole thread, and the header waits for it', async () => {
     const { thread } = await renderThread(threadWith(5, false));
     fireEvent.click(within(thread).getByRole('button', { name: 'Reply' }));
     expect(shownReplies(thread)).toHaveLength(5);
     expect(thread.querySelector('.thread-toggle')).toBeNull();
+
+    fireEvent.click(header(thread));
+    expect(header(thread)).toHaveAttribute('aria-disabled', 'true');
+    expect(shownReplies(thread)).toHaveLength(5);
   });
 });
 
