@@ -109,7 +109,9 @@ suggestions:
 
 **Suggestion** (`suggestions.sN`) — `by` and `at` only. Accepting or rejecting a
 suggestion rewrites the body and deletes the entry, so `resolved` is accepted by the type
-but never used.
+but never used. A rejection with a reason also adds a `by: user` thread root on the restored
+text, its note reading `Rejected "<the change>": <reason>`; replies that named `sN` are moved
+to it (SKILL.md §7).
 
 **Any other top-level key** (`title:`, a project's own front matter) is preserved
 verbatim across saves. Never delete one.

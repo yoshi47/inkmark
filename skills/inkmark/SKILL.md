@@ -190,6 +190,19 @@ A highlight with no note is the same shape without the `{>> <<}` part:
 Suggestion ids use the `s` series, numbered independently of `c`. A suggestion has no
 `resolved` — accepting or rejecting it rewrites the body and removes the entry outright.
 
+The human can also reject one **with a reason**. The viewer then restores the old text and
+leaves a `by: user` comment on it, saying what was turned down and why. That comment wakes
+a live waiter like any other:
+
+```markdown
+Say {==old wording==}{>>Rejected "old wording → new wording": keep the term the spec uses<<}{#c9} here.
+```
+
+Treat it as feedback on your suggestion: reply (§5) and, if it calls for one, propose a
+different edit — do not re-suggest the change that was just rejected. A rejected insertion
+has no text to restore, so its comment is a bare `{>>Rejected "+ …": …<<}{#cN}` where the
+insertion stood. Replies you had left on the suggestion move to this comment.
+
 ## 8. Resolve
 
 Set the **root**'s `resolved: true`. Nothing else — the mark stays in the body, and the
