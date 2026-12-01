@@ -654,6 +654,138 @@ test('a reply to a reply renders under its root, in file order', async () => {
   expect(confirmSpy).toHaveBeenCalledWith('Delete this comment and its 2 replies?');
 });
 
+describe('folding a long or resolved thread', () => {
+  function threadWith(replies: number, resolved: boolean): string {
+    return [
+      'Some {==target text==}{>>a note<<}{#c1} here.',
+      '',
+      '---',
+      'comments:',
+      '  c1:',
+      '    by: user',
+      '    at: 2026-07-23T00:00:00.000Z',
+      `    resolved: ${String(resolved)}`,
+      ...Array.from({ length: replies }, (_, i) => [
+        `  r${String(i + 1)}:`,
+        '    by: AI',
+        '    at: 2026-07-23T00:01:00.000Z',
+        '    re: c1',
+        `    body: answer ${String(i + 1)}`,
+      ]).flat(),
+      '',
+    ].join('\n');
+  }
+
+  async function renderThread(
+    content: string,
+  ): Promise<{ root: HTMLElement; thread: HTMLElement }> {
+    h.state.content = content;
+    const { container } = render(<App />);
+    const thread = await waitForSettled(() => {
+      const el = container.querySelector<HTMLElement>('[data-thread-id="c1"]');
+      if (el === null) throw new Error('not listed yet');
+      return el;
+    });
+    return { root: container, thread };
+  }
+
+  function shownReplies(thread: HTMLElement): (string | null)[] {
+    return [...thread.querySelectorAll('.reply-text')].map((r) => r.textContent);
+  }
+
+  test('a long open thread shows its latest two replies and folds the rest', async () => {
+    const { thread } = await renderThread(threadWith(5, false));
+    expect(shownReplies(thread)).toEqual(['AI: answer 4', 'AI: answer 5']);
+
+    fireEvent.click(within(thread).getByRole('button', { name: 'Show 3 earlier replies' }));
+    expect(shownReplies(thread)).toHaveLength(5);
+
+    fireEvent.click(within(thread).getByRole('button', { name: 'Show fewer' }));
+    expect(shownReplies(thread)).toEqual(['AI: answer 4', 'AI: answer 5']);
+  });
+
+  test('a thread with three replies is shown whole, with no fold to press', async () => {
+    const { thread } = await renderThread(threadWith(3, false));
+    expect(shownReplies(thread)).toHaveLength(3);
+    expect(thread.querySelector('.thread-toggle')).toBeNull();
+  });
+
+  test('four replies are where folding starts', async () => {
+    const { thread } = await renderThread(threadWith(4, false));
+    expect(shownReplies(thread)).toEqual(['AI: answer 3', 'AI: answer 4']);
+    expect(
+      within(thread).getByRole('button', { name: 'Show 2 earlier replies' }),
+    ).toBeInTheDocument();
+  });
+
+  test('the fold is one button that keeps focus as it is pressed', async () => {
+    const { thread } = await renderThread(threadWith(5, false));
+    const toggle = within(thread).getByRole('button', { name: 'Show 3 earlier replies' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    toggle.focus();
+
+    fireEvent.click(toggle);
+
+    expect(toggle).toHaveAccessibleName('Show fewer');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(toggle).toHaveFocus();
+  });
+
+  test('a resolved thread folds to its note and a reply count, with no actions', async () => {
+    const { thread } = await renderThread(threadWith(2, true));
+    expect(thread).toHaveClass('folded');
+    expect(thread.querySelector('.comment')).toHaveTextContent('user: a note');
+    expect(shownReplies(thread)).toEqual([]);
+    expect(within(thread).queryByRole('button', { name: 'Reply' })).toBeNull();
+
+    expect(thread).not.toHaveClass('actions-on-time');
+
+    fireEvent.click(within(thread).getByRole('button', { name: 'Resolved · 2 replies' }));
+    expect(thread).not.toHaveClass('folded');
+    expect(shownReplies(thread)).toHaveLength(2);
+    expect(within(thread).getByRole('button', { name: 'Reply' })).toBeInTheDocument();
+    expect(thread).toHaveClass('actions-on-time');
+  });
+
+  test('a resolved thread with one reply counts it in the singular', async () => {
+    const { thread } = await renderThread(threadWith(1, true));
+    expect(within(thread).getByRole('button', { name: 'Resolved · 1 reply' })).toBeInTheDocument();
+  });
+
+  test('the j/k tour passes a folded thread without opening it', async () => {
+    const { thread } = await renderThread(threadWith(5, true));
+    fireEvent.keyDown(window, { key: 'j' });
+    await waitForSettled(() => {
+      if (!thread.classList.contains('selected')) throw new Error('j did not select the thread');
+    });
+    expect(thread).toHaveClass('folded');
+  });
+
+  test('a resolved thread with no replies has nothing to fold', async () => {
+    const { thread } = await renderThread(threadWith(0, true));
+    expect(thread).not.toHaveClass('folded');
+    expect(thread.querySelector('.thread-toggle')).toBeNull();
+  });
+
+  test('clicking its mark in the body opens a folded thread, and it stays open', async () => {
+    const { root, thread } = await renderThread(threadWith(5, true));
+    fireEvent.click(markById(root, 'c1'));
+    await scrollSettled();
+    expect(shownReplies(thread)).toHaveLength(5);
+
+    // Folding it again by hand is not undone by the selection still standing on it.
+    fireEvent.click(within(thread).getByRole('button', { name: 'Show fewer' }));
+    expect(thread).toHaveClass('folded');
+  });
+
+  test('writing a reply shows the whole thread being answered', async () => {
+    const { thread } = await renderThread(threadWith(5, false));
+    fireEvent.click(within(thread).getByRole('button', { name: 'Reply' }));
+    expect(shownReplies(thread)).toHaveLength(5);
+    expect(thread.querySelector('.thread-toggle')).toBeNull();
+  });
+});
+
 test('removing a highlight-only mark leaves the plain text behind', async () => {
   h.state.content = [
     'Some {==target text==}{#c1} here.',

@@ -37,7 +37,7 @@ export function SuggestionPopover({
   onApply,
   onRejectWithComment,
 }: {
-  selected: { id: string; seq: number; from: 'body' | 'sidebar' } | null;
+  selected: { id: string; seq: number; from: 'body' | 'tour' | 'sidebar' } | null;
   spans: Span[];
   rootRef: RefObject<HTMLElement | null>;
   /** Whether the comment panel is open; at a phone width it is a drawer over the body. */
@@ -51,7 +51,10 @@ export function SuggestionPopover({
   const [place, setPlace] = useState<Place | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
-  const span = selected?.from === 'body' ? spans.find((s) => s.id === selected.id) : undefined;
+  const span =
+    selected !== null && selected.from !== 'sidebar'
+      ? spans.find((s) => s.id === selected.id)
+      : undefined;
   const target = span !== undefined && isSuggestion(span) ? span : null;
   const seq = selected?.seq ?? 0;
   const open = target !== null && dismissedSeq !== seq;

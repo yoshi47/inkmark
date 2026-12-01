@@ -15,10 +15,28 @@ import { hasTextSelection } from './textSelection.js';
 
 type Filter = 'all' | 'highlights' | 'comments' | 'suggestions';
 
-function removalPrompt(subject: string, replyCount: number): string {
-  if (replyCount === 0) return `Delete this ${subject}?`;
-  const replies = replyCount === 1 ? '1 reply' : `${String(replyCount)} replies`;
-  return `Delete this ${subject} and its ${replies}?`;
+function replyCount(n: number): string {
+  return n === 1 ? '1 reply' : `${String(n)} replies`;
+}
+
+function removalPrompt(subject: string, replies: number): string {
+  if (replies === 0) return `Delete this ${subject}?`;
+  return `Delete this ${subject} and its ${replyCount(replies)}?`;
+}
+
+/** The replies a folded long thread still shows: the latest, where the conversation stands. */
+const SHOWN_WHEN_FOLDED = 2;
+
+/**
+ * How a thread is drawn before the reader opens it. A resolved one folds to its note and a reply
+ * count: it was read when it was settled. An open one keeps its note and latest replies and folds
+ * the middle, which is what a long back-and-forth fills the column with. Two hidden replies at
+ * least: a fold hiding one costs as much room as the reply it hides.
+ */
+function foldOf(meta: CommentMeta | null, replies: number): 'open' | 'resolved' | 'earlier' {
+  if (meta?.resolved === true && replies > 0) return 'resolved';
+  if (replies >= SHOWN_WHEN_FOLDED + 2) return 'earlier';
+  return 'open';
 }
 
 /**
@@ -101,6 +119,8 @@ interface SidebarProps {
    * already under the reader's pointer, and centring it would shuffle the list under the click.
    */
   revealSelected: boolean;
+  /** Whether the selection should also open its thread past its fold: a mark clicked, not toured. */
+  openSelected: boolean;
   /** Resolves to whether the document was written; a refused save keeps the editor open. */
   onEdit: (id: string, body: string) => Promise<boolean>;
   onReply: (parentId: string, body: string) => Promise<boolean>;
@@ -119,6 +139,7 @@ export function CommentSidebar({
   selectedId,
   selectSeq,
   revealSelected,
+  openSelected,
   onEdit,
   onReply,
   onResolve,
@@ -141,6 +162,19 @@ export function CommentSidebar({
   const [replyingId, setReplyingId] = useState<string | null>(null);
   // The suggestion whose reject-with-comment field is open.
   const [rejectingId, setRejectingId] = useState<string | null>(null);
+  // Threads the reader opened past their folded form (see foldOf). Kept open until they fold
+  // them again: collapsing a card the moment it lost the selection would pull every card under
+  // it up while the sidebar smooth-scrolls to the next one.
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(new Set());
+  function setExpanded(id: string, open: boolean): void {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+  const [openedAt, setOpenedAt] = useState(0);
   const asideRef = useRef<HTMLElement | null>(null);
   const doc = parse(source);
   const comments = doc.endmatter.comments;
@@ -171,6 +205,29 @@ export function CommentSidebar({
         : [],
     ),
   ];
+
+  // An id a removed thread leaves behind is dropped, or a later thread given the same id would
+  // start out open.
+  const stale = [...expandedIds].filter((id) => !roots.some((r) => r.id === id));
+  if (stale.length > 0) {
+    setExpandedIds((prev) => new Set([...prev].filter((id) => !stale.includes(id))));
+  }
+  // A mark clicked in the body opens its thread, so the scroll lands on the whole conversation.
+  // Latched by seq, in render like widenedAt below so the row is open before the scroll effect
+  // measures it. Not for a click in the sidebar: there the reader has the toggle in reach, and
+  // opening the card under the pointer would move what they just clicked. Nor for the j/k tour:
+  // see openSelected.
+  if (openSelected && selectedId !== null && selectSeq > openedAt) {
+    setOpenedAt(selectSeq);
+    const root = roots.find((r) => r.id === selectedId);
+    if (
+      root !== undefined &&
+      foldOf(root.meta, repliesUnder(comments, root.id).length) !== 'open' &&
+      !expandedIds.has(root.id)
+    ) {
+      setExpanded(root.id, true);
+    }
+  }
 
   // Collect suggestion IDs from both endmatter and inline spans, then put both sources
   // through the predicate the transform itself uses. `applySuggestion` declines a mark
@@ -314,6 +371,11 @@ export function CommentSidebar({
         const composing =
           replyingId === id || (editingId !== null && threadIds(doc, id).has(editingId));
         if (composing) classes.push('composing');
+        const fold = composing || expandedIds.has(id) ? 'open' : foldOf(meta, replies.length);
+        if (fold === 'resolved') classes.push('folded');
+        const shownReplies = fold === 'earlier' ? replies.slice(-SHOWN_WHEN_FOLDED) : replies;
+        // Offered only where folding would hide something, so a short thread grows no control.
+        const foldable = foldOf(meta, replies.length) !== 'open' && !composing;
         const when = meta === null ? null : stamp(meta.at);
         // The actions may only be laid over the card when its last line is a timestamp: a
         // short line with room beside it. Over the words of a note they would hide its end
@@ -329,7 +391,8 @@ export function CommentSidebar({
             : stamp(lastReply[1].at) !== null
               ? lastReply[0]
               : null;
-        if (footStamp !== null && !composing) classes.push('actions-on-time');
+        if (footStamp !== null && !composing && fold !== 'resolved')
+          classes.push('actions-on-time');
         function timeClass(owner: string): string {
           return owner === footStamp ? 'thread-time actions-slot' : 'thread-time';
         }
@@ -405,9 +468,26 @@ export function CommentSidebar({
             {when !== null && meta !== null && (
               <Stamp className={timeClass(id)} at={meta.at} when={when} />
             )}
-            {replies.length > 0 && (
+            {/* One button in one place whichever way the card is folded: swapping in another
+                element would unmount the one just pressed and drop keyboard focus to <body>. */}
+            {foldable && (
+              <button
+                className="thread-toggle"
+                aria-expanded={fold === 'open'}
+                onClick={() => {
+                  setExpanded(id, fold !== 'open');
+                }}
+              >
+                {fold === 'resolved'
+                  ? `Resolved · ${replyCount(replies.length)}`
+                  : fold === 'earlier'
+                    ? `Show ${String(replies.length - SHOWN_WHEN_FOLDED)} earlier replies`
+                    : 'Show fewer'}
+              </button>
+            )}
+            {fold !== 'resolved' && replies.length > 0 && (
               <div className="thread-replies">
-                {replies.map(([rid, r]) => {
+                {shownReplies.map(([rid, r]) => {
                   const refs = referenceIds(r.body ?? '');
                   const replyWhen = stamp(r.at);
                   return editingId === rid ? (
@@ -495,57 +575,61 @@ export function CommentSidebar({
               />
             )}
             {/* The row of actions, kept apart from the field above it: laid out as bare
-                siblings they sat flush against the reply box, one block of controls. */}
-            <div className="thread-actions">
-              {replyingId !== id && (
-                <button
-                  className="icon-button"
-                  aria-label="Reply"
-                  title="Reply"
-                  onClick={() => {
-                    setReplyingId(id);
-                  }}
-                >
-                  <ReplyIcon />
-                </button>
-              )}
-              {meta !== null && meta.resolved !== true && (
-                <button
-                  className="icon-button"
-                  aria-label="Resolve"
-                  title="Resolve"
-                  onClick={() => {
-                    onResolve(id);
-                  }}
-                >
-                  <CheckIcon />
-                </button>
-              )}
-              {/* Removing a bare highlight costs nothing but its markup, so it
+                siblings they sat flush against the reply box, one block of controls.
+                A folded resolved card has none: it is a line to skim past, and the
+                three buttons would make it taller than the summary that replaced the replies. */}
+            {fold !== 'resolved' && (
+              <div className="thread-actions">
+                {replyingId !== id && (
+                  <button
+                    className="icon-button"
+                    aria-label="Reply"
+                    title="Reply"
+                    onClick={() => {
+                      setReplyingId(id);
+                    }}
+                  >
+                    <ReplyIcon />
+                  </button>
+                )}
+                {meta !== null && meta.resolved !== true && (
+                  <button
+                    className="icon-button"
+                    aria-label="Resolve"
+                    title="Resolve"
+                    onClick={() => {
+                      onResolve(id);
+                    }}
+                  >
+                    <CheckIcon />
+                  </button>
+                )}
+                {/* Removing a bare highlight costs nothing but its markup, so it
                   goes unasked. Prose — a note, a reply — is gone for good, and
                   the thread reaches deeper than the replies rendered above. */}
-              <button
-                className="icon-button"
-                aria-label="Remove"
-                title="Remove"
-                onClick={() => {
-                  const doomed = threadIds(doc, id).size - 1;
-                  if (highlighted !== null && doomed === 0) {
-                    onRemove(id);
-                    return;
-                  }
-                  const subject = highlighted !== null ? 'highlight' : 'comment';
-                  if (!window.confirm(removalPrompt(subject, doomed))) return;
-                  if (highlighted !== null) {
-                    onRemove(id);
-                  } else {
-                    onRemoveComment(id);
-                  }
-                }}
-              >
-                <TrashIcon />
-              </button>
-            </div>
+                <button
+                  className="icon-button"
+                  aria-label="Remove"
+                  title="Remove"
+                  onClick={() => {
+                    const doomed = threadIds(doc, id).size - 1;
+                    if (highlighted !== null && doomed === 0) {
+                      onRemove(id);
+                      return;
+                    }
+                    const subject = highlighted !== null ? 'highlight' : 'comment';
+                    if (!window.confirm(removalPrompt(subject, doomed))) return;
+                    if (highlighted !== null) {
+                      onRemove(id);
+                    } else {
+                      onRemoveComment(id);
+                    }
+                  }}
+                >
+                  <TrashIcon />
+                </button>
+              </div>
+            )}
           </div>
         );
       })}
