@@ -726,7 +726,15 @@ export async function cmdLive(
     console.log(`live: ${config.live === false ? 'off' : 'on'}`);
     return 0;
   }
-  await updateConfig({ live: mode === 'on' });
+  try {
+    await updateConfig({ live: mode === 'on' });
+  } catch (err: unknown) {
+    // A config.yml that could not be read is left alone rather than rewritten with defaults.
+    console.error(
+      `inkmark: could not set the master switch: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return 1;
+  }
   console.log(`live ${mode}`);
   return 0;
 }

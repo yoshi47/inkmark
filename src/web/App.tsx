@@ -27,6 +27,7 @@ import {
   getLive,
   type LiveState,
   type LiveWatcher,
+  openInEditor,
   putConfig,
   putFile,
   putLive,
@@ -34,7 +35,7 @@ import {
 } from './api.js';
 import { CommentSidebar } from './CommentSidebar.js';
 import { leakedDelimitersIn } from './delimiterLeaks.js';
-import { CommentsIcon, ContentsIcon, ViewIcon } from './HeaderIcons.js';
+import { CommentsIcon, ContentsIcon, EditIcon, ViewIcon } from './HeaderIcons.js';
 import { MarkdownView } from './MarkdownView.js';
 import { SelectionPopover } from './SelectionPopover.js';
 import { SuggestionPopover } from './SuggestionPopover.js';
@@ -186,6 +187,9 @@ export function App(): JSX.Element {
   const panelOpenAtScrimDown = useRef(false);
   const [pathCopied, setPathCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
+  // A ref, not state: nothing on screen changes while the launch is in flight, and the only job
+  // here is to keep a double-click from opening two windows.
+  const editorOpening = useRef(false);
   // The config is fetched once, with the first document. Later file-change events must not re-apply
   // it: that would undo a drag the reader just made with the value saved before it.
   const configLoaded = useRef(false);
@@ -239,6 +243,26 @@ export function App(): JSX.Element {
       if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
     };
   }, []);
+
+  // The header's pencil. A failed launch is a visible failure — no editor appears — so it gets
+  // the same alert the save path uses for a write the server refused. The flag is cleared in
+  // `finally`, not left set: closing the editor and pressing the pencil again is the second use.
+  function openFileInEditor(): void {
+    if (editorOpening.current) return;
+    editorOpening.current = true;
+    void openInEditor()
+      .catch((err: unknown) => {
+        console.error('inkmark: could not open the editor', err);
+        alert(
+          err instanceof Error
+            ? `Could not open the editor: ${err.message}`
+            : 'Could not open the editor.',
+        );
+      })
+      .finally(() => {
+        editorOpening.current = false;
+      });
+  }
 
   // Apply a pure (content) -> content transform, re-applying against fresh
   // content on a 409 (Success Criterion #5: re-apply, not just reload).
@@ -835,6 +859,18 @@ export function App(): JSX.Element {
           onClick={() => void copyPath()}
         >
           <span className="app-path__text">{fileName}</span>
+        </button>
+        {/* Beside the file name, because it acts on the file: this is the way out of the viewer
+            for the small edits it cannot make itself. Not in the View panel — that changes how
+            the document is read, and this changes the document. */}
+        <button
+          type="button"
+          className="icon-toggle"
+          aria-label="Open in editor"
+          title="Open this file in your editor"
+          onClick={openFileInEditor}
+        >
+          <EditIcon />
         </button>
         {/* One live region for all three notices: two status regions in the same header
             compete for the screen reader. Mounted even when empty, because a live region inserted

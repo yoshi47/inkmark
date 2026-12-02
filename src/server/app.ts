@@ -1,17 +1,27 @@
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import type { FileStore } from './fileStore.js';
 import type { FileWatcher } from './watch.js';
 import { resolveAsset } from './assets.js';
-import { readConfig, updateConfig } from './config.js';
+import { ConfigUnreadableError, readConfig, updateConfig } from './config.js';
+import { type EditorLauncher, launchEditor } from './editor.js';
 import { readLiveState, readWatcher, setArmed, type Watcher } from './liveState.js';
 
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
-export function createApp(store: FileStore, watcher?: FileWatcher): Hono {
+/** Hooks a test can replace; the server passes nothing and gets the real editor launch. */
+export interface CreateAppOptions {
+  launchEditor?: EditorLauncher;
+}
+
+export function createApp(
+  store: FileStore,
+  watcher?: FileWatcher,
+  opts: CreateAppOptions = {},
+): Hono {
   const app = new Hono();
   // Tabs holding `/api/events` open. `inkmark open` on a file that is already being viewed asks
   // this before launching a browser, because launching one always means another tab.
@@ -21,6 +31,11 @@ export function createApp(store: FileStore, watcher?: FileWatcher): Hono {
   app.use('*', async (c, next) => {
     const host = c.req.header('host') ?? '';
     if (!LOCAL_HOST.test(host)) return c.text('forbidden', 403);
+    // Same-origin is not only about routing. A page can put this viewer in a frame and let the
+    // reader click its buttons for it — including the pencil, whose request then really is
+    // same-origin. Refusing to be framed costs the app nothing it uses.
+    c.header('x-frame-options', 'DENY');
+    c.header('content-security-policy', "frame-ancestors 'none'");
     return next();
   });
 
@@ -43,6 +58,14 @@ export function createApp(store: FileStore, watcher?: FileWatcher): Hono {
     try {
       return c.json(await updateConfig(body));
     } catch (err) {
+      // The file is there but unreadable or malformed. Overwriting it with the defaults plus this
+      // patch would silently drop the keys it held; conflict says so instead.
+      if (err instanceof ConfigUnreadableError) {
+        return c.json(
+          { error: 'config.yml could not be read; fix it before saving settings' },
+          409,
+        );
+      }
       const code = (err as NodeJS.ErrnoException).code;
       if (code === 'EACCES' || code === 'EPERM') return c.json({ error: 'permission denied' }, 403);
       console.error('config write failed:', err);
@@ -134,6 +157,58 @@ export function createApp(store: FileStore, watcher?: FileWatcher): Hono {
       if (code === 'EACCES' || code === 'EPERM') return c.json({ error: 'permission denied' }, 403);
       console.error('write failed:', err);
       return c.json({ error: 'write failed' }, 500);
+    }
+  });
+
+  // The header's pencil, for the edits a viewer cannot make. A process sits on the other end, so
+  // the request carries no instructions at all: the path is the one being served, and the command
+  // is the one hand-written into config.yml. Two locks keep a browser page other than this one
+  // from pulling that trigger. `application/json` is one: a form can only POST urlencoded,
+  // multipart or plain text, while a cross-origin JSON fetch needs a preflight this server never
+  // answers (there is no CORS middleware and no OPTIONS route). `Origin` is the other: a tunnel
+  // that rewrites Host passes the guard above, but its page's Origin cannot be made to match.
+  app.post('/api/editor', async (c) => {
+    const mediaType = (c.req.header('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
+    if (mediaType !== 'application/json') {
+      return c.json({ error: 'content type must be application/json' }, 400);
+    }
+    // A browser that reports its request context must be talking to its own origin. `Origin` is
+    // the older of the two; `Sec-Fetch-Site` is the one a form cannot forge either, and it still
+    // names the request cross-site when an Origin would be absent.
+    const site = c.req.header('sec-fetch-site');
+    const origin = c.req.header('origin');
+    const host = c.req.header('host') ?? '';
+    if (site !== undefined && site !== 'same-origin') {
+      return c.json({ error: 'forbidden' }, 403);
+    }
+    if (origin !== undefined && origin !== `http://${host}`) {
+      return c.json({ error: 'forbidden' }, 403);
+    }
+    // Asked again here rather than left to the editor: the file may have been renamed or removed
+    // since the page loaded, and an editor that creates an empty file at the old path would look
+    // like a save — the watcher would then replace the document on screen with nothing. This
+    // narrows that window rather than closing it; the launch follows a moment later.
+    try {
+      if (!(await stat(store.absPath)).isFile()) return c.json({ error: 'file not found' }, 404);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EACCES' || code === 'EPERM') {
+        return c.json({ error: 'permission denied' }, 403);
+      }
+      return c.json({ error: 'file not found' }, 404);
+    }
+    const config = await readConfig();
+    try {
+      await (opts.launchEditor ?? launchEditor)(store.absPath, config.editor, config.editorArgs);
+      return c.json({ ok: true });
+    } catch (err) {
+      console.error('editor launch failed:', err);
+      // `detail` is the spawn error, which names the configured command and is the only way the
+      // reader learns that `editor:` points at something that is not installed.
+      return c.json(
+        { error: 'launch failed', detail: err instanceof Error ? err.message : String(err) },
+        500,
+      );
     }
   });
 

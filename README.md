@@ -64,6 +64,11 @@ the URL instead of opening another tab; otherwise it opens the browser again.
   Click an entry to scroll to its mark in the document; reply and resolve from
   the thread. Remove deletes a mark outright — a highlight leaves its text
   behind, a comment takes its note and replies with it.
+- **Edit**: the pencil in the header opens the file in an external editor, for
+  the small fixes you would rather make in place. It runs the `editor:` command
+  from `config.yml` (`code`, `cursor`, …) with the file appended, and the app
+  your OS opens `.md` files with when that is unset. Edits saved there show up
+  here on the next file event.
 - **Suggestions**: insertions (`{++ ++}`), deletions (`{-- --}`), and
   substitutions are rendered inline and can be accepted or rejected.
 - **Images**: `![alt](./shot.png)` and `![alt](../assets/shot.png)` are resolved
@@ -148,12 +153,22 @@ commentWidth: 320
 lineNumbers: false
 showToc: true
 live: true
+editor: code          # optional: the command the header's pencil runs
+editorArgs: ['-n']    # optional: arguments before the path; -n is VS Code's new window
 ```
 
 A comment panel or an outline dragged in one window is still that width the next
 time you open a different document. Below 1101px the outline is an overlay or a
 drawer, so the width rule decides and `showToc` only applies when it is a column
 of its own.
+
+`editor:` takes a single command, on your `PATH` or an absolute path (`~` is not expanded).
+`editorArgs:` is an optional list of arguments placed before the document's path — `['-n']` makes
+VS Code open a new window instead of reusing the one that is already up. The command must be a
+real executable, so a Windows `.cmd` shim such as `code` does not work there; leave it unset on
+Windows and the pencil uses the OS association. Both keys are read from the file only: they name
+a command, so the browser never writes them. Unset, the pencil hands the file to your OS's default
+`.md` app.
 
 ### With an AI agent
 

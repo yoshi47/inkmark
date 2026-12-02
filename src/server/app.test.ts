@@ -51,6 +51,16 @@ describe('GET /api/file', () => {
     const res = await app.request('/api/file', { headers: { host: '[::1]:4747' } });
     expect(res.status).toBe(200);
   });
+
+  it('cannot be framed: another page must not be able to press these buttons', async () => {
+    // The page itself matters most: a framed API response that nobody can read is useless to
+    // the attacker, a framed page is the clickjacking surface.
+    for (const path of ['/api/file', '/']) {
+      const res = await app.request(path, LOCAL);
+      expect(res.headers.get('x-frame-options')).toBe('DENY');
+      expect(res.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
+    }
+  });
 });
 
 describe('PUT /api/file', () => {
@@ -278,6 +288,21 @@ describe('/api/config', () => {
     expect(await res.json()).toEqual({});
   });
 
+  it('refuses to overwrite a file it could not read', async () => {
+    await mkdir(join(dir, 'home'), { recursive: true });
+    const broken = 'tocWidth: [unclosed\n';
+    await writeFile(join(dir, 'home', 'config.yml'), broken);
+    const res = await app.request('/api/config', {
+      ...LOCAL,
+      method: 'PUT',
+      headers: { ...LOCAL.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ showToc: false }),
+    });
+    expect(res.status).toBe(409);
+    // Byte for byte: the typo is the reader's to fix, and the keys around it are still there.
+    expect(await readFile(join(dir, 'home', 'config.yml'), 'utf8')).toBe(broken);
+  });
+
   it('rejects a body that is not an object', async () => {
     const res = await app.request('/api/config', {
       ...LOCAL,
@@ -286,5 +311,171 @@ describe('/api/config', () => {
       body: JSON.stringify([1, 2]),
     });
     expect(res.status).toBe(400);
+  });
+
+  it('keeps a hand-written editor out of a browser patch’s reach', async () => {
+    await mkdir(join(dir, 'home'), { recursive: true });
+    await writeFile(
+      join(dir, 'home', 'config.yml'),
+      'editor: code\neditorArgs: ["-n"]\ntocWidth: 280\n',
+    );
+    const res = await app.request('/api/config', {
+      ...LOCAL,
+      method: 'PUT',
+      headers: { ...LOCAL.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        editor: 'anything-else',
+        editorArgs: ['--anything'],
+        showToc: false,
+      }),
+    });
+    expect(res.status).toBe(200);
+    // Both name a command, so they are read from the file, not from the patch; the rest lands.
+    expect(await res.json()).toEqual({
+      editor: 'code',
+      editorArgs: ['-n'],
+      tocWidth: 280,
+      showToc: false,
+    });
+    expect(await readFile(join(dir, 'home', 'config.yml'), 'utf8')).toContain('editor: code');
+    expect(await (await app.request('/api/config', LOCAL)).json()).toEqual({
+      editor: 'code',
+      editorArgs: ['-n'],
+      tocWidth: 280,
+      showToc: false,
+    });
+  });
+});
+
+// The header's pencil. The launcher is replaced in every test here: the real one would put an
+// editor window on the machine running the tests.
+describe('POST /api/editor', () => {
+  let launches: { file: string; editor: string | undefined; args: string[] }[];
+  let launch: (file: string, editor: string | undefined, args: string[]) => Promise<void>;
+
+  beforeEach(() => {
+    process.env['INKMARK_HOME'] = join(dir, 'home');
+    launches = [];
+    launch = (): Promise<void> => Promise.resolve();
+  });
+  afterEach(() => {
+    delete process.env['INKMARK_HOME'];
+  });
+
+  function editorApp(): Hono {
+    return createApp(new FileStore(file), undefined, {
+      launchEditor: (launched, editor, args = []): Promise<void> => {
+        launches.push({ file: launched, editor, args });
+        return launch(launched, editor, args);
+      },
+    });
+  }
+
+  async function post(body: unknown = {}, headers: Record<string, string> = {}): Promise<Response> {
+    return editorApp().request('/api/editor', {
+      method: 'POST',
+      headers: {
+        ...LOCAL.headers,
+        'content-type': 'application/json',
+        'sec-fetch-site': 'same-origin',
+        origin: 'http://localhost:4747',
+        ...headers,
+      },
+      body: JSON.stringify(body),
+    });
+  }
+
+  it('launches the editor named in config.yml with the served file', async () => {
+    await mkdir(join(dir, 'home'), { recursive: true });
+    await writeFile(join(dir, 'home', 'config.yml'), 'editor: code\n');
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(launches).toEqual([{ file, editor: 'code', args: [] }]);
+  });
+
+  it('passes editorArgs before the file, so `-n` can ask VS Code for a new window', async () => {
+    await mkdir(join(dir, 'home'), { recursive: true });
+    await writeFile(join(dir, 'home', 'config.yml'), 'editor: code\neditorArgs: ["-n"]\n');
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(launches).toEqual([{ file, editor: 'code', args: ['-n'] }]);
+  });
+
+  it('leaves the OS default app to decide when nothing is configured', async () => {
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(launches).toEqual([{ file, editor: undefined, args: [] }]);
+  });
+
+  it('ignores instructions in the body: the path and command are not the request’s', async () => {
+    await mkdir(join(dir, 'home'), { recursive: true });
+    await writeFile(join(dir, 'home', 'config.yml'), 'editor: code\n');
+    const res = await post({
+      path: '/etc/passwd',
+      command: 'sh',
+      editor: 'rm -rf /',
+      editorArgs: ['--anything'],
+    });
+    expect(res.status).toBe(200);
+    expect(launches).toEqual([{ file, editor: 'code', args: [] }]);
+  });
+
+  it('rejects a request that is not JSON, before launching anything', async () => {
+    const res = await editorApp().request('/api/editor', {
+      method: 'POST',
+      headers: { ...LOCAL.headers, 'content-type': 'text/plain' },
+      body: '{}',
+    });
+    expect(res.status).toBe(400);
+    expect(launches).toEqual([]);
+  });
+
+  it('accepts a JSON content type with a charset', async () => {
+    const res = await post({}, { 'content-type': 'application/json; charset=utf-8' });
+    expect(res.status).toBe(200);
+    expect(launches).toEqual([{ file, editor: undefined, args: [] }]);
+  });
+
+  it('still answers a request with no browser context headers', async () => {
+    // Older Safari sends no Origin on a same-origin POST, and a local client sends neither header.
+    const res = await editorApp().request('/api/editor', {
+      method: 'POST',
+      headers: { ...LOCAL.headers, 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(res.status).toBe(200);
+    expect(launches).toEqual([{ file, editor: undefined, args: [] }]);
+  });
+
+  it('rejects a page from another origin', async () => {
+    const res = await post({}, { origin: 'http://evil.example' });
+    expect(res.status).toBe(403);
+    expect(launches).toEqual([]);
+  });
+
+  it('rejects a request the browser marks as cross-site', async () => {
+    const res = await post({}, { 'sec-fetch-site': 'cross-site' });
+    expect(res.status).toBe(403);
+    expect(launches).toEqual([]);
+  });
+
+  it('reports a launch that failed, and why', async () => {
+    await mkdir(join(dir, 'home'), { recursive: true });
+    await writeFile(join(dir, 'home', 'config.yml'), 'editor: cursor\n');
+    launch = (): Promise<void> => Promise.reject(new Error('spawn cursor ENOENT'));
+    const res = await post();
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({
+      error: 'launch failed',
+      detail: 'spawn cursor ENOENT',
+    });
+  });
+
+  it('refuses a file that is no longer there', async () => {
+    await rm(file);
+    const res = await post();
+    expect(res.status).toBe(404);
+    expect(launches).toEqual([]);
   });
 });

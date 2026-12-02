@@ -498,6 +498,13 @@ describe('cmdLive', () => {
   it('rejects a mode it does not know', async () => {
     expect(await cmdLive('maybe', undefined)).toBe(2);
   });
+
+  it('leaves a config.yml it cannot read alone', async () => {
+    const broken = 'live: [unclosed\n';
+    await writeFile(join(home, 'config.yml'), broken, 'utf8');
+    expect(await cmdLive('off', undefined)).toBe(1);
+    expect(await readFile(join(home, 'config.yml'), 'utf8')).toBe(broken);
+  });
 });
 
 describe('parseLock', () => {
