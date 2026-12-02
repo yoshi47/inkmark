@@ -155,11 +155,13 @@ export function App(): JSX.Element {
   // seq, not the id alone: clicking the same mark twice must scroll again. `from` records which
   // surface picked the thread — a body mark or the sidebar row for it — because only the former
   // leaves the sidebar needing to reveal the row it belongs to. A click inside the sidebar has
-  // that row under the pointer already; scrolling it again would just shuffle the list.
+  // that row under the pointer already; scrolling it again would just shuffle the list. The j/k
+  // tour reveals like a mark but is told apart from one: it skims, and a folded thread it passes
+  // should stay folded rather than open for good.
   const [selected, setSelected] = useState<{
     id: string;
     seq: number;
-    from: 'body' | 'sidebar';
+    from: 'body' | 'tour' | 'sidebar';
   } | null>(null);
   const [leaks, setLeaks] = useState<string[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -423,7 +425,7 @@ export function App(): JSX.Element {
         at === -1 ? (step === 1 ? 0 : ids.length - 1) : (at + step + ids.length) % ids.length;
       const id = ids[next];
       if (id === undefined) return;
-      setSelected((prev) => ({ id, seq: (prev?.seq ?? 0) + 1, from: 'body' }));
+      setSelected((prev) => ({ id, seq: (prev?.seq ?? 0) + 1, from: 'tour' }));
       scrollToSpan(id);
     };
   });
@@ -1033,7 +1035,8 @@ export function App(): JSX.Element {
         source={content}
         selectedId={selected?.id ?? null}
         selectSeq={selected?.seq ?? 0}
-        revealSelected={selected?.from === 'body'}
+        revealSelected={selected !== null && selected.from !== 'sidebar'}
+        openSelected={selected?.from === 'body'}
         onEdit={(id, body) => save((src) => editComment(src, id, body))}
         onReply={(pid, body) =>
           save((src) => addReply(src, pid, body, 'user', new Date().toISOString()).md)

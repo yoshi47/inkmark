@@ -1,4 +1,4 @@
-import { type JSX, type ReactNode, useEffect, useRef, useState } from 'react';
+import { type JSX, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   anchorText,
   type CommentMeta,
@@ -15,10 +15,31 @@ import { hasTextSelection } from './textSelection.js';
 
 type Filter = 'all' | 'highlights' | 'comments' | 'suggestions';
 
-function removalPrompt(subject: string, replyCount: number): string {
-  if (replyCount === 0) return `Delete this ${subject}?`;
-  const replies = replyCount === 1 ? '1 reply' : `${String(replyCount)} replies`;
-  return `Delete this ${subject} and its ${replies}?`;
+function replyCount(n: number): string {
+  return n === 1 ? '1 reply' : `${String(n)} replies`;
+}
+
+function removalPrompt(subject: string, replies: number): string {
+  if (replies === 0) return `Delete this ${subject}?`;
+  return `Delete this ${subject} and its ${replyCount(replies)}?`;
+}
+
+/** The replies a folded long thread still shows: the latest, where the conversation stands. */
+const SHOWN_WHEN_FOLDED = 2;
+
+/** Replies all shown, none shown, or only the latest few (SHOWN_WHEN_FOLDED). */
+type Fold = 'open' | 'collapsed' | 'earlier';
+
+/**
+ * How a thread is drawn before the reader sets it from its header. A resolved one collapses to
+ * its note: it was read when it was settled. An open one keeps its note and latest replies and
+ * folds the middle, which is what a long back-and-forth fills the column with. Two hidden replies
+ * at least: a fold hiding one costs as much room as the reply it hides.
+ */
+function foldOf(meta: CommentMeta | null, replies: number): Fold {
+  if (meta?.resolved === true && replies > 0) return 'collapsed';
+  if (replies >= SHOWN_WHEN_FOLDED + 2) return 'earlier';
+  return 'open';
 }
 
 /**
@@ -101,6 +122,8 @@ interface SidebarProps {
    * already under the reader's pointer, and centring it would shuffle the list under the click.
    */
   revealSelected: boolean;
+  /** Whether the selection should also open its thread past its fold: a mark clicked, not toured. */
+  openSelected: boolean;
   /** Resolves to whether the document was written; a refused save keeps the editor open. */
   onEdit: (id: string, body: string) => Promise<boolean>;
   onReply: (parentId: string, body: string) => Promise<boolean>;
@@ -119,6 +142,7 @@ export function CommentSidebar({
   selectedId,
   selectSeq,
   revealSelected,
+  openSelected,
   onEdit,
   onReply,
   onResolve,
@@ -141,6 +165,44 @@ export function CommentSidebar({
   const [replyingId, setReplyingId] = useState<string | null>(null);
   // The suggestion whose reject-with-comment field is open.
   const [rejectingId, setRejectingId] = useState<string | null>(null);
+  // How the reader set a card from its header, over the fold foldOf gives it. Kept until they set
+  // it again: collapsing a card the moment it lost the selection would pull every card under it
+  // up while the sidebar smooth-scrolls to the next one.
+  const [folds, setFolds] = useState<ReadonlyMap<string, 'open' | 'collapsed'>>(new Map());
+  function setFold(id: string, fold: 'open' | 'collapsed'): void {
+    setFolds((prev) => new Map(prev).set(id, fold));
+  }
+  // A card closed near the foot of the list shrinks the list under the scroll position, and the
+  // browser pulls the scroll back to the new end: the card the reader just pressed jumps down by
+  // what it lost. The card is pinned where it stood instead, and the room the list lost is put
+  // back as blank space under the last card. That space stays: taking it away again would be the
+  // same jump, only later.
+  const pinned = useRef<{ id: string; top: number } | null>(null);
+  const tailRef = useRef<HTMLDivElement | null>(null);
+  function cardEl(id: string): HTMLElement | null {
+    for (const el of asideRef.current?.querySelectorAll<HTMLElement>('[data-thread-id]') ?? []) {
+      if (el.dataset['threadId'] === id) return el;
+    }
+    return null;
+  }
+  function foldByReader(id: string, fold: 'open' | 'collapsed'): void {
+    const el = cardEl(id);
+    pinned.current = el === null ? null : { id, top: el.getBoundingClientRect().top };
+    setFold(id, fold);
+  }
+  useLayoutEffect(() => {
+    const pin = pinned.current;
+    pinned.current = null;
+    const aside = asideRef.current;
+    const tail = tailRef.current;
+    const el = pin === null ? null : cardEl(pin.id);
+    if (pin === null || aside === null || tail === null || el === null) return;
+    const drift = el.getBoundingClientRect().top - pin.top;
+    if (drift <= 0) return;
+    tail.style.height = `${String(tail.offsetHeight + drift)}px`;
+    aside.scrollTop += drift;
+  });
+  const [openedAt, setOpenedAt] = useState(0);
   const asideRef = useRef<HTMLElement | null>(null);
   const doc = parse(source);
   const comments = doc.endmatter.comments;
@@ -171,6 +233,27 @@ export function CommentSidebar({
         : [],
     ),
   ];
+
+  // An id a removed thread leaves behind is dropped, or a later thread given the same id would
+  // start out open.
+  function foldFor(id: string, meta: CommentMeta | null): Fold {
+    return folds.get(id) ?? foldOf(meta, repliesUnder(comments, id).length);
+  }
+
+  const stale = [...folds.keys()].filter((id) => !roots.some((r) => r.id === id));
+  if (stale.length > 0) {
+    setFolds((prev) => new Map([...prev].filter(([id]) => !stale.includes(id))));
+  }
+  // A mark clicked in the body opens its thread, so the scroll lands on the whole conversation.
+  // Latched by seq, in render like widenedAt below so the row is open before the scroll effect
+  // measures it. Not for every click in the sidebar: a reply clicked in a long thread would have
+  // the earlier ones unfold above it and move it from under the pointer, so there only the note
+  // opens its card (below). Nor for the j/k tour: see openSelected.
+  if (openSelected && selectedId !== null && selectSeq > openedAt) {
+    setOpenedAt(selectSeq);
+    const root = roots.find((r) => r.id === selectedId);
+    if (root !== undefined && foldFor(root.id, root.meta) !== 'open') setFold(root.id, 'open');
+  }
 
   // Collect suggestion IDs from both endmatter and inline spans, then put both sources
   // through the predicate the transform itself uses. `applySuggestion` declines a mark
@@ -314,6 +397,9 @@ export function CommentSidebar({
         const composing =
           replyingId === id || (editingId !== null && threadIds(doc, id).has(editingId));
         if (composing) classes.push('composing');
+        const fold: Fold = composing ? 'open' : foldFor(id, meta);
+        if (fold === 'collapsed') classes.push('folded');
+        const shownReplies = fold === 'earlier' ? replies.slice(-SHOWN_WHEN_FOLDED) : replies;
         const when = meta === null ? null : stamp(meta.at);
         // The actions may only be laid over the card when its last line is a timestamp: a
         // short line with room beside it. Over the words of a note they would hide its end
@@ -329,7 +415,8 @@ export function CommentSidebar({
             : stamp(lastReply[1].at) !== null
               ? lastReply[0]
               : null;
-        if (footStamp !== null && !composing) classes.push('actions-on-time');
+        if (footStamp !== null && !composing && fold !== 'collapsed')
+          classes.push('actions-on-time');
         function timeClass(owner: string): string {
           return owner === footStamp ? 'thread-time actions-slot' : 'thread-time';
         }
@@ -338,12 +425,54 @@ export function CommentSidebar({
         const anchor = highlighted === null ? anchorText(doc, id) : null;
         return (
           <div key={id} className={classes.join(' ')} data-thread-id={id}>
-            {anchor !== null && anchor !== '' && (
-              // A blockquote so assistive tech hears it as the quoted passage; the title is for
-              // the pointer, giving back what the one-line ellipsis cuts off.
-              <blockquote className="thread-anchor" title={anchor}>
-                {anchor}
-              </blockquote>
+            {replies.length > 0 ? (
+              // The whole header row opens and closes the card, the place a card's fold control
+              // is looked for. A div with the button role, as ScrollLabel is, so the quote in it
+              // can still be selected and copied. Inert while a field is open: collapsing would
+              // have to wait for it to close, and a press that does nothing until then reads as
+              // broken.
+              <div
+                className="thread-header"
+                role="button"
+                tabIndex={0}
+                aria-expanded={fold !== 'collapsed'}
+                aria-disabled={composing}
+                onClick={() => {
+                  if (composing || hasTextSelection()) return;
+                  foldByReader(id, fold === 'collapsed' ? 'open' : 'collapsed');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' && e.key !== ' ') return;
+                  e.preventDefault();
+                  if (composing || e.repeat) return;
+                  foldByReader(id, fold === 'collapsed' ? 'open' : 'collapsed');
+                }}
+              >
+                <ChevronIcon />
+                {/* The quote keeps its title for what the one-line ellipsis cuts off. A span,
+                    not the blockquote a card without replies uses: a button's content is read
+                    as one name, and a block inside it is not heard as a quote anyway. */}
+                {anchor !== null && anchor !== '' ? (
+                  <span className="thread-anchor" title={anchor}>
+                    {anchor}
+                  </span>
+                ) : (
+                  <span className="thread-spacer" />
+                )}
+                <span className="thread-count">
+                  {meta?.resolved === true ? 'Resolved · ' : ''}
+                  {replyCount(replies.length)}
+                </span>
+              </div>
+            ) : (
+              anchor !== null &&
+              anchor !== '' && (
+                // A blockquote so assistive tech hears it as the quoted passage; the title is for
+                // the pointer, giving back what the one-line ellipsis cuts off.
+                <blockquote className="thread-anchor" title={anchor}>
+                  {anchor}
+                </blockquote>
+              )
             )}
             {editingId === id ? (
               <CommentEditor
@@ -374,6 +503,10 @@ export function CommentSidebar({
                   className="comment"
                   onSelect={() => {
                     onSelect(id);
+                    // A collapsed card's note is also where a reader reaches for the rest.
+                    // Opening here moves nothing under the pointer: the replies unfold below the
+                    // note, unlike a click on a reply in a long thread.
+                    if (fold === 'collapsed') foldByReader(id, 'open');
                   }}
                 >
                   {highlighted !== null ? (
@@ -405,9 +538,25 @@ export function CommentSidebar({
             {when !== null && meta !== null && (
               <Stamp className={timeClass(id)} at={meta.at} when={when} />
             )}
-            {replies.length > 0 && (
+            {fold !== 'collapsed' && replies.length > 0 && (
               <div className="thread-replies">
-                {replies.map(([rid, r]) => {
+                {fold === 'earlier' && (
+                  <button
+                    className="thread-toggle"
+                    onClick={(e) => {
+                      // This button goes with the fold it opens; focus moves to the header, which
+                      // stays, instead of dropping to <body>.
+                      e.currentTarget
+                        .closest('.thread')
+                        ?.querySelector<HTMLElement>('.thread-header')
+                        ?.focus();
+                      foldByReader(id, 'open');
+                    }}
+                  >
+                    Show {replies.length - SHOWN_WHEN_FOLDED} earlier replies
+                  </button>
+                )}
+                {shownReplies.map(([rid, r]) => {
                   const refs = referenceIds(r.body ?? '');
                   const replyWhen = stamp(r.at);
                   return editingId === rid ? (
@@ -495,57 +644,61 @@ export function CommentSidebar({
               />
             )}
             {/* The row of actions, kept apart from the field above it: laid out as bare
-                siblings they sat flush against the reply box, one block of controls. */}
-            <div className="thread-actions">
-              {replyingId !== id && (
-                <button
-                  className="icon-button"
-                  aria-label="Reply"
-                  title="Reply"
-                  onClick={() => {
-                    setReplyingId(id);
-                  }}
-                >
-                  <ReplyIcon />
-                </button>
-              )}
-              {meta !== null && meta.resolved !== true && (
-                <button
-                  className="icon-button"
-                  aria-label="Resolve"
-                  title="Resolve"
-                  onClick={() => {
-                    onResolve(id);
-                  }}
-                >
-                  <CheckIcon />
-                </button>
-              )}
-              {/* Removing a bare highlight costs nothing but its markup, so it
+                siblings they sat flush against the reply box, one block of controls.
+                A collapsed card has none: it is a line to skim past, and the three buttons
+                would make it taller than the note it was cut down to. */}
+            {fold !== 'collapsed' && (
+              <div className="thread-actions">
+                {replyingId !== id && (
+                  <button
+                    className="icon-button"
+                    aria-label="Reply"
+                    title="Reply"
+                    onClick={() => {
+                      setReplyingId(id);
+                    }}
+                  >
+                    <ReplyIcon />
+                  </button>
+                )}
+                {meta !== null && meta.resolved !== true && (
+                  <button
+                    className="icon-button"
+                    aria-label="Resolve"
+                    title="Resolve"
+                    onClick={() => {
+                      onResolve(id);
+                    }}
+                  >
+                    <CheckIcon />
+                  </button>
+                )}
+                {/* Removing a bare highlight costs nothing but its markup, so it
                   goes unasked. Prose — a note, a reply — is gone for good, and
                   the thread reaches deeper than the replies rendered above. */}
-              <button
-                className="icon-button"
-                aria-label="Remove"
-                title="Remove"
-                onClick={() => {
-                  const doomed = threadIds(doc, id).size - 1;
-                  if (highlighted !== null && doomed === 0) {
-                    onRemove(id);
-                    return;
-                  }
-                  const subject = highlighted !== null ? 'highlight' : 'comment';
-                  if (!window.confirm(removalPrompt(subject, doomed))) return;
-                  if (highlighted !== null) {
-                    onRemove(id);
-                  } else {
-                    onRemoveComment(id);
-                  }
-                }}
-              >
-                <TrashIcon />
-              </button>
-            </div>
+                <button
+                  className="icon-button"
+                  aria-label="Remove"
+                  title="Remove"
+                  onClick={() => {
+                    const doomed = threadIds(doc, id).size - 1;
+                    if (highlighted !== null && doomed === 0) {
+                      onRemove(id);
+                      return;
+                    }
+                    const subject = highlighted !== null ? 'highlight' : 'comment';
+                    if (!window.confirm(removalPrompt(subject, doomed))) return;
+                    if (highlighted !== null) {
+                      onRemove(id);
+                    } else {
+                      onRemoveComment(id);
+                    }
+                  }}
+                >
+                  <TrashIcon />
+                </button>
+              </div>
+            )}
           </div>
         );
       })}
@@ -662,6 +815,7 @@ export function CommentSidebar({
           </div>
         );
       })}
+      <div ref={tailRef} className="sidebar-tail" aria-hidden="true" />
     </aside>
   );
 }
@@ -712,6 +866,23 @@ function PencilIcon(): JSX.Element {
     <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
       <path
         d="M10.5 3.5 12.5 5.5 6 12 3.5 12.5 4 10zM9.1 4.9 11.1 6.9"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+// Points right while the card is collapsed and turns down when open (theme.css keys the turn on
+// the header's aria-expanded), the disclosure triangle a header that opens and closes wears.
+function ChevronIcon(): JSX.Element {
+  return (
+    <svg className="thread-chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path
+        d="M6 3.5 10.5 8 6 12.5"
         fill="none"
         stroke="currentColor"
         strokeWidth="1.5"
