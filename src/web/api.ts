@@ -23,6 +23,22 @@ export async function putFile(
 }
 
 /**
+ * Asks the server to open the document in an editor on the machine running inkmark. A JSON body
+ * is required by the route even though it carries nothing: it is what keeps a cross-site form
+ * from reaching the endpoint.
+ */
+export async function openInEditor(): Promise<void> {
+  const res = await fetch('/api/editor', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  if (res.ok) return;
+  const body = (await res.json().catch(() => ({}))) as { detail?: string; error?: string };
+  throw new Error(body.detail ?? body.error ?? `openInEditor ${String(res.status)}`);
+}
+
+/**
  * The UI values shared by every document. Declared here rather than imported from `src/server`:
  * the two are separate TypeScript projects, and the web only needs this one shape.
  */
