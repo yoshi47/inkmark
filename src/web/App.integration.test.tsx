@@ -585,12 +585,11 @@ describe('where a thread lays its actions', () => {
     expect(slots[0]).toHaveAttribute('dateTime', '2026-07-23T00:01:00.000Z');
   });
 
-  test('Reply is an icon square like the rest, still named Reply', async () => {
+  test('Reply is a labelled button, still named Reply', async () => {
     const thread = await renderThread(THREAD);
     const reply = within(thread).getByRole('button', { name: 'Reply' });
-    expect(reply).toHaveClass('icon-button');
-    expect(reply).toHaveAttribute('title', 'Reply');
-    expect(reply.textContent).toBe('');
+    expect(reply).toHaveClass('reply-button');
+    expect(reply).toHaveTextContent('Reply');
     expect(reply.querySelector('svg')).not.toBeNull();
   });
 

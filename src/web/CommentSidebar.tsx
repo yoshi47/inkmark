@@ -54,8 +54,9 @@ function stamp(at: string): { short: string; full: string } | null {
     when,
   );
   // The year is dropped while it is this one: the card's last timestamp shares its line with the
-  // action row, and in a ~290px column "Nov 25, 2026, 10:30 AM" wrapped to three lines there.
-  // The full value stays in the title for the pointer and in dateTime for the machine.
+  // action row, and the room left for it is narrow. The short date fits beside the row at the
+  // common widths; a narrower sidebar moves the row below instead (theme.css). The full value
+  // stays in the title for the pointer and in dateTime for the machine.
   const thisYear = when.getFullYear() === new Date().getFullYear();
   const short = thisYear
     ? new Intl.DateTimeFormat('en', {
@@ -645,20 +646,19 @@ export function CommentSidebar({
             )}
             {/* The row of actions, kept apart from the field above it: laid out as bare
                 siblings they sat flush against the reply box, one block of controls.
-                A collapsed card has none: it is a line to skim past, and the three buttons
+                A collapsed card has none: it is a line to skim past, and the buttons
                 would make it taller than the note it was cut down to. */}
             {fold !== 'collapsed' && (
               <div className="thread-actions">
                 {replyingId !== id && (
                   <button
-                    className="icon-button"
-                    aria-label="Reply"
-                    title="Reply"
+                    className="reply-button"
                     onClick={() => {
                       setReplyingId(id);
                     }}
                   >
                     <ReplyIcon />
+                    Reply
                   </button>
                 )}
                 {meta !== null && meta.resolved !== true && (
@@ -855,9 +855,9 @@ function ScrollLabel({
   );
 }
 
-// A thread's controls are icon-only, so each glyph carries the meaning the words used to
-// (the name is on the button): Reply, Resolve and Remove in a row of equal squares narrow enough
-// to share a line with the card's timestamp, and the inline Edit beside each note and reply.
+// Reply keeps its word, the one action a reviewer presses again and again; Resolve and Remove
+// stay icon-only, each glyph carrying the name the button wears for assistive tech. The row
+// shares a line with the card's timestamp, and the inline Edit sits beside each note and reply.
 // Stroked rather than filled, to sit with the send arrow the field already draws, and drawn to a
 // common optical size: a box of equal sides for the pencil and the bin, and the wider, shorter
 // span a check or an arrow wants, so no one of them crowds its neighbours.
