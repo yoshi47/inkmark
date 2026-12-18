@@ -70,6 +70,7 @@ vi.mock('./api.js', () => ({
 const { App } = await import('./App.js');
 
 const scrolled: Element[] = [];
+const scrollOptions: (boolean | ScrollIntoViewOptions | undefined)[] = [];
 
 interface FakeObserver {
   targets: Element[];
@@ -105,8 +106,13 @@ beforeEach(() => {
   // jsdom does not implement Element.scrollIntoView either; record the receiver
   // so tests can assert which element was scrolled to.
   scrolled.length = 0;
-  Element.prototype.scrollIntoView = function (this: Element): void {
+  scrollOptions.length = 0;
+  Element.prototype.scrollIntoView = function (
+    this: Element,
+    options?: boolean | ScrollIntoViewOptions,
+  ): void {
     scrolled.push(this);
+    scrollOptions.push(options);
   };
   // jsdom implements no IntersectionObserver at all. The stub records rather than discarding, so
   // a test can hand the scroll-spy the records a real scroll would have produced — otherwise the
@@ -853,6 +859,22 @@ describe('folding a long or resolved thread', () => {
     // Closing it again by hand is not undone by the selection still standing on it.
     fireEvent.click(header(thread));
     expect(thread).toHaveClass('folded');
+  });
+
+  test('a card taller than the sidebar scrolls to its header when opened from the body', async () => {
+    const { root, thread } = await renderThread(threadWith(6, true));
+    const aside = root.querySelector<HTMLElement>('.comment-sidebar');
+    if (aside === null) throw new Error('no sidebar');
+    // jsdom lays nothing out: stand in for a resolved thread opened whole that outgrows the
+    // sidebar viewport, where centring would put the header above the visible area.
+    Object.defineProperty(aside, 'clientHeight', { configurable: true, value: 600 });
+    Object.defineProperty(thread, 'offsetHeight', { configurable: true, value: 1500 });
+
+    fireEvent.click(markById(root, 'c1'));
+    await scrollSettled();
+
+    expect(scrolled[0]).toBe(thread);
+    expect(scrollOptions[0]).toMatchObject({ block: 'start' });
   });
 
   test('writing a reply shows the whole thread, and the header waits for it', async () => {
