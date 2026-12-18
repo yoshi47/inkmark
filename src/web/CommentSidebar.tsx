@@ -346,7 +346,19 @@ export function CommentSidebar({
     if (!revealSelected || selectedId === null || aside === null) return;
     for (const el of aside.querySelectorAll<HTMLElement>('[data-thread-id]')) {
       if (el.dataset['threadId'] === selectedId) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        // The filter tabs stick over the top of the sidebar, and a card opened past its fold
+        // can stand taller than the space left under them (a resolved thread opens whole).
+        // Centring such a card would put its header — the control that closes it again —
+        // under the tabs or above the scrollport, so anchor its top clear of them instead.
+        const asideTop = aside.getBoundingClientRect().top;
+        const filterBottom =
+          aside.querySelector<HTMLElement>('.sidebar-filter')?.getBoundingClientRect().bottom ??
+          asideTop;
+        const clearance = Math.max(0, filterBottom - asideTop) + 12;
+        const centeredTop = (aside.clientHeight - el.offsetHeight) / 2;
+        const centersClear = centeredTop >= clearance;
+        el.style.scrollMarginTop = centersClear ? '' : `${String(clearance)}px`;
+        el.scrollIntoView({ behavior: 'smooth', block: centersClear ? 'center' : 'start' });
         return;
       }
     }
