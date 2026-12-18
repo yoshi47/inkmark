@@ -10,10 +10,14 @@ import {
   isAlive,
   isStale,
   lockPath,
+  type Owner,
   parseLock,
   readLiveState,
+  readOwner,
   setArmed,
+  type Watcher,
   writeLiveState,
+  writeOwner,
 } from '../server/liveState.js';
 import { homeDir } from '../server/paths.js';
 import { FileWatcher } from '../server/watch.js';
@@ -49,6 +53,11 @@ const OWNERSHIP_RETRY_MS = 1000;
  * is soon enough: until then a comment that lands is caught by the check before it is reported.
  */
 const PARENT_POLL_MS = 2000;
+/**
+ * How long the session that last woke for a document is left alone while it replies. Long enough
+ * for an ordinary agent turn, short enough that an abandoned session stops holding the document.
+ */
+export const OWNER_LEASE_MS = 15 * 60 * 1000;
 
 export interface NewComment {
   id: string;
@@ -73,18 +82,72 @@ export interface Holder {
   project?: string;
 }
 
+/** The agent session an `open` or a wait runs inside, as the tool's environment spells it. */
+export interface SessionIdentity {
+  agent: string;
+  session: string;
+}
+
+function envString(env: NodeJS.ProcessEnv, name: string): string | null {
+  const value = env[name];
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+/**
+ * The session an agent's shell command runs in. Claude Code exports `CLAUDE_CODE_SESSION_ID`
+ * (with `CLAUDECODE`), OpenCode exports `OPENCODE_SESSION_ID` (with `OPENCODE`), and Codex
+ * exports `CODEX_SESSION_ID` (older builds only `CODEX_THREAD_ID`, the child thread's id).
+ */
+export function sessionFromEnv(env: NodeJS.ProcessEnv = process.env): SessionIdentity | null {
+  const claude = envString(env, 'CLAUDE_CODE_SESSION_ID');
+  if (env['CLAUDECODE'] === '1' && claude !== null) return { agent: 'claude', session: claude };
+  const opencode = envString(env, 'OPENCODE_SESSION_ID');
+  if (env['OPENCODE'] === '1' && opencode !== null) {
+    return { agent: 'opencode', session: opencode };
+  }
+  const codex = envString(env, 'CODEX_SESSION_ID') ?? envString(env, 'CODEX_THREAD_ID');
+  if (codex !== null) return { agent: 'codex', session: codex };
+  return null;
+}
+
+/** Whether an owner record still keeps other sessions off the document. */
+export function ownerIsActive(owner: Owner, now: number = Date.now()): boolean {
+  const until = Date.parse(owner.until);
+  return Number.isFinite(until) && until > now;
+}
+
+function ownerUntil(now: number): string {
+  return new Date(now + OWNER_LEASE_MS).toISOString();
+}
+
+/**
+ * Give `file` to the session `open` ran in. Rewriting the owner is how a session takes a
+ * document over from the one that had it: its waiter may then preempt the old lock.
+ */
+export async function claimOwner(
+  file: string,
+  who: SessionIdentity | null,
+  now: number = Date.now(),
+): Promise<void> {
+  if (who === null) return;
+  await writeOwner(file, { agent: who.agent, session: who.session, until: ownerUntil(now) });
+}
+
 /**
  * One waiter per document.
  *
  * Nothing stops the agent's Stop hook from running twice (it fires at the end of every turn,
  * and a turn that continues without the human saying anything does not cancel the previous
  * run). Two waiters would print the same comment twice, and — worse — the second would take
- * the wake-up that the first had already reported as seen.
+ * the wake-up that the first had already reported as seen. A waiter that is the document's
+ * owner may preempt a live waiter left by another session, since ownership can move while
+ * that waiter is parked.
  */
 export async function acquireLock(
   file: string,
   who: Holder = {},
   timeoutMs = 0,
+  preempt?: (holder: Watcher) => boolean,
 ): Promise<string | null> {
   const path = lockPath(file);
   await mkdir(dirname(path), { recursive: true });
@@ -115,7 +178,7 @@ export async function acquireLock(
       // file and writing its pid than a crash; taking it over is how two waiters end up on one
       // document.
       if (!isOld(seen, FRESH_LOCK_MS)) return null;
-    } else if (!isStale(holder)) {
+    } else if (!isStale(holder) && !(preempt?.(holder) ?? false)) {
       return null;
     }
     const removed = await removeIfSame(path, seen);
@@ -489,23 +552,47 @@ export async function cmdWait(
 
   const author = opts.author ?? DEFAULT_AUTHOR;
   const timeoutMs = opts.timeoutMs ?? 0;
+  // A wait started by hand inside an agent session runs in the same environment `open` sees,
+  // so it belongs to the same owner even when `--session` was not passed.
+  const fromEnv = sessionFromEnv();
+  const session = opts.session ?? fromEnv?.session;
+  const agent = opts.agent ?? fromEnv?.agent;
   /** File to the lock record written for it, which is how ownership is told apart later. */
   const held = new Map<string, string>();
   /** Ids already reported, per file, so a change that adds only someone else's entries is quiet. */
   const reported = new Map<string, Set<string>>();
   const who: Holder = {
     project: resolve(process.cwd(), opts.project ?? '.'),
-    ...(opts.agent === undefined ? {} : { agent: opts.agent }),
-    ...(opts.session === undefined ? {} : { session: opts.session }),
+    ...(agent === undefined ? {} : { agent }),
+    ...(session === undefined ? {} : { session }),
   };
 
   try {
     for (const file of targets) {
       const state = await readLiveState(file);
       if (state?.armed === false) continue;
-      const record = await acquireLock(file, who, timeoutMs);
+      const owner = await readOwner(file);
+      const active = owner !== null && ownerIsActive(owner);
+      // A document someone else is working on is not this session's to listen for.
+      if (active && owner.session !== session) continue;
+      const record = await acquireLock(
+        file,
+        who,
+        timeoutMs,
+        active ? (holder: Watcher): boolean => holder.session !== session : undefined,
+      );
       if (record === null) continue;
       held.set(file, record);
+      if (session !== undefined) {
+        const latest = await readOwner(file);
+        if (latest !== null && ownerIsActive(latest) && latest.session !== session) {
+          // Another session claimed the document while this waiter was taking the lock.
+          held.delete(file);
+          await releaseLock(file, record);
+          continue;
+        }
+        await writeOwner(file, { agent: agent ?? null, session, until: ownerUntil(Date.now()) });
+      }
 
       const doc = await readDoc(file);
       if (state === null) {
@@ -549,6 +636,20 @@ export async function cmdWait(
         })();
       }
 
+      /**
+       * The waiter is about to exit and the owner is about to reply; keep every document it
+       * holds reserved while that happens, not only the one that delivered.
+       */
+      async function refreshLeases(): Promise<void> {
+        if (session === undefined) return;
+        const until = ownerUntil(Date.now());
+        for (const [heldFile] of held) {
+          const owner = await readOwner(heldFile);
+          if (owner !== null && ownerIsActive(owner) && owner.session !== session) continue;
+          await writeOwner(heldFile, { agent: agent ?? null, session, until });
+        }
+      }
+
       async function check(): Promise<void> {
         const batches: Batch[] = [];
         if (orphaned()) {
@@ -568,6 +669,14 @@ export async function cmdWait(
             held.delete(file);
             continue;
           }
+          const owner = await readOwner(file);
+          if (owner !== null && ownerIsActive(owner) && owner.session !== session) {
+            // Another session was given the document while this waiter held it: let the lock
+            // go without recording the comment, so the owner's waiter can report it.
+            held.delete(file);
+            await releaseLock(file, record);
+            continue;
+          }
           const doc = await readDoc(file);
           if (doc === null) continue;
           const seen = reported.get(file) ?? new Set<string>();
@@ -582,9 +691,18 @@ export async function cmdWait(
             return;
           }
           const state = await readLiveState(file);
-          // And once more after that read: a stop (the parent poll, the timeout, SIGTERM, the
-          // master switch) can land while it is pending, and this pass would then record a
-          // comment that the waiter never prints.
+          const latest = await readOwner(file);
+          if (latest !== null && ownerIsActive(latest) && latest.session !== session) {
+            // Ownership moved while the comment was being read: let the lock go rather than
+            // record the comment for the wrong session.
+            held.delete(file);
+            await releaseLock(file, record);
+            continue;
+          }
+          await refreshLeases();
+          // And once more after those reads and writes: a stop (the parent poll, the timeout,
+          // SIGTERM, the master switch) can land while they are pending, and this pass would
+          // then record a comment that the waiter never prints.
           if (finished || orphaned()) {
             stop(0, '');
             return;

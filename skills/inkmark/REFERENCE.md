@@ -205,7 +205,9 @@ waits for the process to go and escalates to SIGKILL rather than reporting a sto
 not confirm.
 
 Opening a file that is already being served, and answering for it, reuses that server
-instead of starting a second one.
+instead of starting a second one. It also records the agent session that ran `open` as the
+document's owner; live waiters from other sessions skip a document owned by someone else,
+and opening it from another session hands it over.
 
 inkmark is not published to npm: the CLI needs a clone plus `pnpm install && pnpm build`,
 then `pnpm link --global` or `bin/` on `PATH`.

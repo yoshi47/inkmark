@@ -29,21 +29,27 @@ import {
   lockPath,
   parseLock,
   readLiveState,
+  readOwner,
   readWatcher,
   statePath,
   writeLiveState,
+  writeOwner,
 } from '../server/liveState.js';
 import {
   acquireLock,
   anchorFor,
+  claimOwner,
   cmdLive,
   cmdWait,
   formatBatches,
   newComments,
+  OWNER_LEASE_MS,
+  ownerIsActive,
   ownsLock,
   releaseLock,
   sameFile,
   type Seen,
+  sessionFromEnv,
 } from './live.js';
 import { register } from './registry.js';
 
@@ -92,6 +98,15 @@ function printed(): string {
   return written.join('');
 }
 
+function clearSessionEnv(): void {
+  delete process.env['CLAUDECODE'];
+  delete process.env['CLAUDE_CODE_SESSION_ID'];
+  delete process.env['OPENCODE'];
+  delete process.env['OPENCODE_SESSION_ID'];
+  delete process.env['CODEX_SESSION_ID'];
+  delete process.env['CODEX_THREAD_ID'];
+}
+
 /** Append to the endmatter's comment map, the way the viewer (and an agent) does. */
 async function appendComment(yaml: string): Promise<void> {
   const current = await readFile(file, 'utf8');
@@ -110,6 +125,7 @@ async function waitForComment(code: Promise<number>, yaml: string): Promise<numb
 }
 
 beforeEach(async () => {
+  clearSessionEnv();
   home = await mkdtemp(join(tmpdir(), 'inkmark-live-home-'));
   dir = await mkdtemp(join(tmpdir(), 'inkmark-live-docs-'));
   process.env['INKMARK_HOME'] = home;
@@ -120,6 +136,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  clearSessionEnv();
 });
 
 describe('anchorFor', () => {
@@ -309,6 +326,218 @@ describe('cmdWait', () => {
     expect(await cmdWait(file, { timeoutMs: 5000 })).toBe(0);
     expect(printed()).toBe('');
   });
+});
+
+describe('sessionFromEnv', () => {
+  it('reads the Claude Code session from its environment', () => {
+    expect(sessionFromEnv({ CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'claude-1' })).toEqual({
+      agent: 'claude',
+      session: 'claude-1',
+    });
+  });
+
+  it('reads an OpenCode session', () => {
+    expect(sessionFromEnv({ OPENCODE: '1', OPENCODE_SESSION_ID: 'ses_1' })).toEqual({
+      agent: 'opencode',
+      session: 'ses_1',
+    });
+  });
+
+  it('prefers the Codex session id over the child thread id', () => {
+    expect(sessionFromEnv({ CODEX_SESSION_ID: 'sess-1', CODEX_THREAD_ID: 'thread-1' })).toEqual({
+      agent: 'codex',
+      session: 'sess-1',
+    });
+  });
+
+  it('reads a Codex thread from older builds without a session id', () => {
+    expect(sessionFromEnv({ CODEX_THREAD_ID: 'thread-1' })).toEqual({
+      agent: 'codex',
+      session: 'thread-1',
+    });
+  });
+
+  it.each([
+    ['a plain shell', {}],
+    ['a Claude marker without an id', { CLAUDECODE: '1' }],
+    ['an OpenCode marker without an id', { OPENCODE: '1' }],
+    ['an empty Codex session id', { CODEX_SESSION_ID: '' }],
+    ['an empty Codex thread', { CODEX_THREAD_ID: '' }],
+  ])('returns null for %s', (_name, env) => {
+    expect(sessionFromEnv(env)).toBeNull();
+  });
+});
+
+describe('document ownership', () => {
+  function FUTURE(): string {
+    return new Date(Date.now() + OWNER_LEASE_MS).toISOString();
+  }
+  const C2 = `  c2:\n    by: user\n    at: 2026-01-01T00:02:00.000Z\n    resolved: false\n    body: "ここは要確認"\n`;
+
+  it('leaves a document owned by another session alone', async () => {
+    await writeOwner(file, { agent: 'claude', session: 'owner', until: FUTURE() });
+    const started = Date.now();
+    expect(await cmdWait(file, { timeoutMs: 5000, agent: 'claude', session: 'other' })).toBe(0);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(printed()).toBe('');
+    expect(await readWatcher(file)).toBeNull();
+  });
+
+  it('lets the owner wait and refreshes the lease when the comment arrives', async () => {
+    await writeOwner(file, {
+      agent: 'claude',
+      session: 'owner',
+      until: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const code = waitForComment(
+      cmdWait(file, { timeoutMs: 8000, agent: 'claude', session: 'owner' }),
+      C2,
+    );
+    expect(await code).toBe(0);
+    expect(printed()).toContain('c2  user');
+    const owner = await readOwner(file);
+    expect(owner).toMatchObject({ agent: 'claude', session: 'owner' });
+    expect(Date.parse(owner?.until ?? '')).toBeGreaterThan(Date.now() + 10 * 60_000);
+  });
+
+  it('keeps the document reserved for its owner between turns', async () => {
+    await claimOwner(file, { agent: 'claude', session: 'owner' });
+    const first = waitForComment(
+      cmdWait(file, { timeoutMs: 8000, agent: 'claude', session: 'owner' }),
+      C2,
+    );
+    expect(await first).toBe(0);
+    expect(printed()).toContain('c2  user');
+
+    capture();
+    // The owner is replying now; a sibling session's Stop hook must not take the document.
+    expect(await cmdWait(file, { timeoutMs: 5000, agent: 'claude', session: 'other' })).toBe(0);
+    expect(printed()).toBe('');
+    expect(await readWatcher(file)).toBeNull();
+    // The owner's next Stop hook re-arms and holds the document again.
+    expect(await cmdWait(file, { timeoutMs: 300, agent: 'claude', session: 'owner' })).toBe(3);
+  });
+
+  it('lets another session take over after the owner’s lease runs out', async () => {
+    await writeOwner(file, {
+      agent: 'claude',
+      session: 'old',
+      until: new Date(Date.now() - 1000).toISOString(),
+    });
+    const code = waitForComment(
+      cmdWait(file, { timeoutMs: 8000, agent: 'claude', session: 'new' }),
+      C2,
+    );
+    expect(await code).toBe(0);
+    expect(printed()).toContain('c2  user');
+    const owner = await readOwner(file);
+    expect(owner).toMatchObject({ agent: 'claude', session: 'new' });
+    expect(owner !== null && ownerIsActive(owner)).toBe(true);
+  });
+
+  it('hands the document to the session that opens it again', { timeout: 20000 }, async () => {
+    await writeOwner(file, { agent: 'claude', session: 'old', until: FUTURE() });
+    const old = cmdWait(file, { timeoutMs: 8000, agent: 'claude', session: 'old' });
+    await vi.waitFor(async () => {
+      const watcher = await readWatcher(file);
+      if (watcher?.session !== 'old') throw new Error('old waiter has not taken the lock');
+    });
+
+    await claimOwner(file, { agent: 'claude', session: 'new' });
+    const fresh = cmdWait(file, { timeoutMs: 8000, agent: 'claude', session: 'new' });
+    await vi.waitFor(async () => {
+      const watcher = await readWatcher(file);
+      if (watcher?.session !== 'new') throw new Error('new waiter has not taken the document');
+    });
+
+    await delay(400);
+    await appendComment(C2);
+    expect(await old).toBe(0);
+    expect(await fresh).toBe(0);
+    expect(printed().match(/c2 {2}user/g)).toHaveLength(1);
+    expect(printed()).toContain('c2  user');
+    expect((await readLiveState(file))?.reported ?? []).toContain('c2');
+  });
+
+  it('lets go when the document is handed off before the next waiter starts', async () => {
+    await claimOwner(file, { agent: 'claude', session: 'old' });
+    const old = cmdWait(file, { timeoutMs: 8000, agent: 'claude', session: 'old' });
+    await vi.waitFor(async () => {
+      const watcher = await readWatcher(file);
+      if (watcher?.session !== 'old') throw new Error('old waiter has not taken the lock');
+    });
+    await claimOwner(file, { agent: 'claude', session: 'new' });
+    expect(await waitForComment(old, C2)).toBe(0);
+    expect(printed()).toBe('');
+    expect(await readWatcher(file)).toBeNull();
+    // Left unreported for the new owner's waiter.
+    expect((await readLiveState(file))?.reported ?? []).not.toContain('c2');
+
+    expect(await cmdWait(file, { timeoutMs: 3000, agent: 'claude', session: 'new' })).toBe(0);
+    expect(printed()).toContain('c2  user');
+    expect((await readLiveState(file))?.reported ?? []).toContain('c2');
+  });
+
+  it('lets a hand-run wait in the owner’s session through the environment', async () => {
+    process.env['CLAUDECODE'] = '1';
+    process.env['CLAUDE_CODE_SESSION_ID'] = 'owner';
+    await claimOwner(file, { agent: 'claude', session: 'owner' });
+    const code = waitForComment(cmdWait(file, { timeoutMs: 8000 }), C2);
+    expect(await code).toBe(0);
+    expect(printed()).toContain('c2  user');
+    expect(await readOwner(file)).toMatchObject({ agent: 'claude', session: 'owner' });
+  });
+
+  it('preempts an ownerless live lock when this waiter owns the document', async () => {
+    await mkdir(dirname(lockPath(file)), { recursive: true });
+    await writeFile(lockPath(file), String(process.ppid));
+    await claimOwner(file, { agent: 'claude', session: 'owner' });
+    expect(await cmdWait(file, { timeoutMs: 300, agent: 'claude', session: 'owner' })).toBe(3);
+  });
+
+  it(
+    'refreshes the lease of every held document when one delivers',
+    { timeout: 20000 },
+    async () => {
+      const other = join(dir, 'other.md');
+      await writeFile(other, DOC, 'utf8');
+      for (const [path, port] of [
+        [file, 4980],
+        [other, 4981],
+      ] as const) {
+        await register({
+          file: path,
+          pid: process.pid,
+          port,
+          url: `http://127.0.0.1:${String(port)}`,
+          startedAt: new Date().toISOString(),
+        });
+      }
+      await claimOwner(file, { agent: 'claude', session: 'owner' });
+      await claimOwner(other, { agent: 'claude', session: 'owner' });
+      const waiting = cmdWait(undefined, {
+        project: dir,
+        timeoutMs: 8000,
+        agent: 'claude',
+        session: 'owner',
+      });
+      await vi.waitFor(async () => {
+        const [a, b] = await Promise.all([readWatcher(file), readWatcher(other)]);
+        if (a?.session !== 'owner' || b?.session !== 'owner') {
+          throw new Error('not holding both documents yet');
+        }
+      });
+      const past = new Date(Date.now() - 1000).toISOString();
+      await writeOwner(file, { agent: 'claude', session: 'owner', until: past });
+      await writeOwner(other, { agent: 'claude', session: 'owner', until: past });
+
+      expect(await waitForComment(waiting, C2)).toBe(0);
+      expect(printed()).toContain('c2  user');
+      const refreshed = await readOwner(other);
+      expect(refreshed?.session).toBe('owner');
+      expect(Date.parse(refreshed?.until ?? '0')).toBeGreaterThan(Date.now() + 10 * 60_000);
+    },
+  );
 });
 
 /** A stand-in for the agent process that will deliver what the waiter prints. */

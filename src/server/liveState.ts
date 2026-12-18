@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { homeDir } from './paths.js';
 
@@ -36,6 +36,55 @@ export function statePath(file: string): string {
 /** One waiter per document; the lock is what keeps a second Stop hook from double-reporting. */
 export function lockPath(file: string): string {
   return join(liveDir(), `${digest(file)}.lock`);
+}
+
+/**
+ * The agent session a document belongs to. Kept apart from the live state so `open` can write
+ * it without deciding that the comments already in the file have been reported.
+ */
+export interface Owner {
+  agent: string | null;
+  session: string;
+  /** ISO time until which other sessions leave the document alone. */
+  until: string;
+}
+
+export function ownerPath(file: string): string {
+  return join(liveDir(), `${digest(file)}.owner.json`);
+}
+
+export async function readOwner(file: string): Promise<Owner | null> {
+  let raw: string;
+  try {
+    raw = await readFile(ownerPath(file), 'utf8');
+  } catch {
+    return null;
+  }
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (typeof value !== 'object' || value === null) return null;
+    const rec = value as Record<string, unknown>;
+    const session = rec['session'];
+    const until = rec['until'];
+    if (typeof session !== 'string' || session === '' || typeof until !== 'string') return null;
+    return { agent: stringOrNull(rec['agent']), session, until };
+  } catch {
+    return null;
+  }
+}
+
+export async function writeOwner(file: string, owner: Owner): Promise<void> {
+  const path = ownerPath(file);
+  await mkdir(dirname(path), { recursive: true });
+  // Replaced by rename so a waiter reading it never sees an empty or half-written record and
+  // mistakes the document for unowned.
+  const temp = `${path}.${String(process.pid)}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    await writeFile(temp, `${JSON.stringify(owner)}\n`, 'utf8');
+    await rename(temp, path);
+  } finally {
+    await rm(temp, { force: true });
+  }
 }
 
 /**
