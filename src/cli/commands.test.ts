@@ -8,6 +8,7 @@ import open from 'open';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunningServer } from '../server/start.js';
 import type { Identity } from './commands.js';
+import { readOwner, writeOwner } from '../server/liveState.js';
 import { startServer } from '../server/start.js';
 import {
   cmdForget,
@@ -49,6 +50,15 @@ let home: string;
 let dir: string;
 let started: RunningServer[];
 
+function clearSessionEnv(): void {
+  delete process.env['CLAUDECODE'];
+  delete process.env['CLAUDE_CODE_SESSION_ID'];
+  delete process.env['OPENCODE'];
+  delete process.env['OPENCODE_SESSION_ID'];
+  delete process.env['CODEX_SESSION_ID'];
+  delete process.env['CODEX_THREAD_ID'];
+}
+
 /** Run cmdOpen without parking forever, keeping the server so we can close it. */
 async function openDoc(file: string, port?: number): Promise<number> {
   return cmdOpen(file, {
@@ -62,6 +72,7 @@ async function openDoc(file: string, port?: number): Promise<number> {
 
 beforeEach(async () => {
   started = [];
+  clearSessionEnv();
   home = await mkdtemp(join(tmpdir(), 'inkmark-home-'));
   dir = await mkdtemp(join(tmpdir(), 'inkmark-docs-'));
   process.env['INKMARK_HOME'] = home;
@@ -72,6 +83,7 @@ afterEach(async () => {
   for (const s of started) await s.close();
   process.removeAllListeners('SIGINT');
   process.removeAllListeners('SIGTERM');
+  clearSessionEnv();
   delete process.env['INKMARK_HOME'];
   await rm(home, { recursive: true, force: true });
   await rm(dir, { recursive: true, force: true });
@@ -166,6 +178,40 @@ describe('cmdOpen', () => {
     expect(await list()).toHaveLength(1);
     expect(err).toHaveBeenCalled();
     err.mockRestore();
+  });
+});
+
+describe('cmdOpen records the opening session', () => {
+  it('remembers the Claude Code session that opened the file', async () => {
+    process.env['CLAUDECODE'] = '1';
+    process.env['CLAUDE_CODE_SESSION_ID'] = 'claude-1';
+    const file = join(dir, 'a.md');
+    expect(await openDoc(file)).toBe(0);
+    const owner = await readOwner(file);
+    expect(owner).toMatchObject({ agent: 'claude', session: 'claude-1' });
+    expect(Date.parse(owner?.until ?? '0')).toBeGreaterThan(Date.now());
+  });
+
+  it('hands the document over when another session opens it again', async () => {
+    const file = join(dir, 'a.md');
+    process.env['CLAUDECODE'] = '1';
+    process.env['CLAUDE_CODE_SESSION_ID'] = 'claude-1';
+    expect(await openDoc(file)).toBe(0);
+
+    process.env['CLAUDE_CODE_SESSION_ID'] = 'claude-2';
+    expect(await openDoc(file)).toBe(0);
+    expect((await readOwner(file))?.session).toBe('claude-2');
+  });
+
+  it('leaves an existing owner alone when no session opens it', async () => {
+    const file = join(dir, 'a.md');
+    await writeOwner(file, {
+      agent: 'claude',
+      session: 'claude-1',
+      until: new Date(Date.now() + 60_000).toISOString(),
+    });
+    expect(await openDoc(file)).toBe(0);
+    expect((await readOwner(file))?.session).toBe('claude-1');
   });
 });
 

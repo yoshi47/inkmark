@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import open from 'open';
 import { homeDir } from '../server/paths.js';
 import { type RunningServer, startServer } from '../server/start.js';
-import { cmdLive, cmdWait } from './live.js';
+import { claimOwner, cmdLive, cmdWait, sessionFromEnv } from './live.js';
 import { findFreePort } from './port.js';
 import {
   AlreadyServingError,
@@ -269,6 +269,7 @@ async function openDetached(absPath: string, opts: OpenOptions): Promise<number>
       unreadable = err;
     }
     if (rec !== undefined && (await (opts.probe ?? identify)(rec)).ok) {
+      await claimOwner(absPath, sessionFromEnv());
       console.log(`inkmark serving ${absPath}\n  ${rec.url}`);
       return 0;
     }
@@ -325,6 +326,7 @@ export async function cmdOpen(
   if (existing !== undefined) {
     const id = await (opts.probe ?? identify)(existing);
     if (id.ok) {
+      await claimOwner(absPath, sessionFromEnv());
       await reuse(absPath, existing.url, id.viewers);
       return 0;
     }
@@ -353,10 +355,12 @@ export async function cmdOpen(
     if (!(err instanceof AlreadyServingError)) {
       throw new Error(`failed to register ${absPath}`, { cause: err });
     }
+    await claimOwner(absPath, sessionFromEnv());
     await reuse(absPath, err.url);
     return 0;
   }
 
+  await claimOwner(absPath, sessionFromEnv());
   console.log(`inkmark serving ${absPath}\n  ${server.url}`);
   await openBrowser(server.url);
 

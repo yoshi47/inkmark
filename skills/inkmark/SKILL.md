@@ -93,7 +93,14 @@ The plugin wires this up, so usually there is nothing to run:
 `--project <dir>` watches every document inkmark is serving under that directory — that is
 what the hook uses. A bare file path watches only that file. When you wait by hand, add
 `--agent <your name>` (and `--session <id>` if you have one): the viewer's header shows
-"Live · queued" until some waiter holds the document, and names whoever does.
+"Live · queued" until some waiter holds the document, and names whoever does. Inside Claude
+Code, OpenCode, or Codex the session id is also read from the environment, so a hand-run
+`inkmark wait` belongs to the same owner as `inkmark open` without extra flags.
+
+A document belongs to the session that opened it with `inkmark open` (or, when no session
+was known, the first waiter that had one). Other sessions in the same project skip a
+document owned by someone else, so several sessions in one project do not answer each
+other's comments. Opening the document from this session hands it over to this session.
 `--parent-pid <pid>` makes the waiter leave quietly once that process is gone, without recording
 anything as reported. The OpenCode plugin passes its own pid. By hand you rarely need it.
 

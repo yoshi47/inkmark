@@ -106,6 +106,16 @@ ignored, including the agent's own reply under whatever name it uses, so a reply
 wake the agent that wrote it. A comment that lands between two waits is not lost: the
 reported ids live in `~/.inkmark/live/`.
 
+A document belongs to the agent session that opened it with `inkmark open`
+(`CLAUDE_CODE_SESSION_ID` in Claude Code, `OPENCODE_SESSION_ID` in OpenCode, and
+`CODEX_SESSION_ID` or the older `CODEX_THREAD_ID` in Codex; a manual `inkmark wait` in the
+same session reads the same environment). Other sessions in the same project leave an owned
+document alone. A wake refreshes the owner's 15-minute lease, and a running owner waiter keeps
+its documents reserved, so a sibling session's Stop hook cannot take the lock in the gap
+between its turns. Opening the same document from another session hands it over to that
+session. When a person opens it from a terminal, the first waiter that has a session id
+becomes the owner.
+
 The viewer's header shows a Live status; clicking it opens a panel with the switch for **that
 document**, remembered in `~/.inkmark/live/` next to the ids it has already reported — turning it
 off while reading one draft leaves the others alone. The same switch from the CLI:
